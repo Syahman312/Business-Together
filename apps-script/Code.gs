@@ -1,6 +1,7 @@
 // BUSINESS TRACKER — Apps Script backend (phase 1: core).
+// Phase 2 adds sales: customers, items, invoices, quotations, payments, invoice PDFs.
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-06.1';
+const VERSION = '2026-12-07.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -10,11 +11,11 @@ const TABLES = {
   Accounts: ['name', 'type', 'openingBalance', 'order', 'logo'],
   Categories: ['name', 'kind', 'parentId', 'group'],
   Transactions: ['date', 'kind', 'amount', 'accountId', 'toAccountId', 'categoryId', 'partyId', 'shop', 'note', 'fileId', 'fileUrl', 'invoiceId', 'billId', 'recurringId', 'ledgerRef'],
-  Customers: ['name', 'phone', 'email', 'address', 'terms'],
-  Suppliers: ['name', 'phone', 'email', 'address', 'terms'],
+  Customers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo'],
+  Suppliers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo'],
   Items: ['name', 'unitPrice', 'kind', 'active'],
   Invoices: ['number', 'customerId', 'issueDate', 'dueDate', 'subtotal', 'discount', 'total', 'paid', 'docStatus', 'pdfFileId', 'lastReminderAt', 'reminderCount'],
-  InvoiceLines: ['invoiceId', 'itemId', 'description', 'qty', 'unitPrice', 'amount'],
+  InvoiceLines: ['invoiceId', 'itemId', 'description', 'qty', 'unitPrice', 'amount'],   // invoiceId may also be a quote's id
   Quotes: ['number', 'customerId', 'issueDate', 'dueDate', 'validUntil', 'subtotal', 'discount', 'total', 'docStatus', 'convertedInvoiceId'],
   Bills: ['number', 'supplierId', 'billDate', 'dueDate', 'total', 'paid', 'docStatus', 'fileId'],
   Recurring: ['name', 'kind', 'amount', 'accountId', 'categoryId', 'frequency', 'nextDate', 'endDate'],
@@ -23,7 +24,9 @@ const TABLES = {
 };
 const PLAIN = { Members: ['email', 'name', 'role', 'active'], Log: ['at', 'email', 'device', 'action', 'table', 'recordId', 'summary', 'before', 'after'], Settings: ['key', 'value'] };
 // Tables the app may write in this phase. Later phases add to this list.
-const WRITABLE = ['Accounts', 'Categories', 'Transactions'];
+const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes'];
+// Settings keys anyone signed in may read; only the owner may change them
+const PROFILE = ['businessName', 'businessType', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd'];
 const NUMBERS = ['openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount'];
 const cols = t => COMMON.concat(TABLES[t]);
 
@@ -36,6 +39,8 @@ function doPost(e) {
     const me = auth(req.token);
     if (req.action === 'sync') return out(sync(req, me));
     if (req.action === 'upload') return out(upload(req, me));
+    if (req.action === 'settings') return out(saveSettings(req, me));
+    if (req.action === 'pdf') return out(invoicePdf(req, me));
     return out({ error: 'Unknown request: ' + req.action });
   } catch (err) {
     return out({ error: String(err && err.message || err), code: err && err.code || '' });
@@ -77,13 +82,15 @@ function sync(req, me) {
   if (!lock.tryLock(25000)) throw fail('The other phone is syncing. Trying again shortly.', 'busy');
   try {
     const ss = book(), device = String(req.device || '').slice(0, 20), results = [], cache = {};
+    const touched = {};   // invoices / quotes whose lines or payments changed
     (Array.isArray(req.changes) ? req.changes.slice(0, 500) : []).forEach(c => {
-      try { results.push(applyChange(ss, cache, c, me, device)); }
+      try { results.push(applyChange(ss, cache, c, me, device)); docOf(c, touched); }
       catch (err) { results.push({ id: c && c.row && c.row.id, error: String(err.message || err) }); }
     });
+    Object.keys(touched).forEach(id => { try { refreshDoc(ss, cache, id); } catch (x) {} });
     const now = new Date().toISOString(), since = String(req.since || ''), rows = [];
     WRITABLE.forEach(t => readTable(ss, t, cache).list.forEach(r => { if (!since || String(r.syncedAt) > since) rows.push({ table: t, row: r }); }));
-    return { ok: true, now: now, results: results, rows: rows, members: members().filter(m => m.active).map(m => ({ email: m.email, name: m.name, role: m.role })), me: { email: me.email, role: me.role }, v: VERSION };
+    return { ok: true, now: now, results: results, rows: rows, settings: settings(), members: members().filter(m => m.active).map(m => ({ email: m.email, name: m.name, role: m.role })), me: { email: me.email, role: me.role }, v: VERSION };
   } finally { lock.releaseLock(); }
 }
 
@@ -99,12 +106,15 @@ function applyChange(ss, cache, c, me, device) {
     log(ss, me, device, 'conflict', table, inc.id, 'Older edit not applied (a newer one was saved first)', inc, old);
     return { id: inc.id, stale: true };
   }
-  if (inc.deletedAt && !(old && old.deletedAt)) canDelete(me, old);
+  // invoice lines are part of editing an invoice, not entries of their own
+  if (inc.deletedAt && !(old && old.deletedAt) && table !== 'InvoiceLines') canDelete(me, old);
   // the server, not the device, decides who made the row and when
   inc.createdAt = old ? old.createdAt : (inc.createdAt || now);
   inc.createdBy = old ? old.createdBy : me.email;
   inc.updatedBy = me.email;
   inc.status = old ? old.status : 'approved';   // approval rules arrive in phase 4
+  if (!old && (table === 'Invoices' || table === 'Quotes') && !inc.number) inc.number = nextNumber(table);
+  if (old && (table === 'Invoices' || table === 'Quotes')) inc.number = old.number;   // numbers never change once given
   inc.syncedAt = now;
   const vals = cols(table).map(k => inc[k] === undefined || inc[k] === null ? '' : inc[k]);
   const sh = ss.getSheetByName(table);
@@ -210,6 +220,101 @@ function fileReceipt(r) {
   if (!ps.hasNext() || ps.next().getId() !== folder.getId()) f.moveTo(folder);
 }
 
+/* ---------------- sales documents ---------------- */
+// Which invoice or quote a change belongs to, so its totals are worked out again on the server
+function docOf(c, touched) {
+  const r = c.row || {};
+  if (c.table === 'Invoices' || c.table === 'Quotes') touched[r.id] = 1;
+  if (c.table === 'InvoiceLines' && r.invoiceId) touched[r.invoiceId] = 1;
+  if (c.table === 'Transactions' && r.invoiceId) touched[r.invoiceId] = 1;
+}
+// Totals and status come from the lines and payments, never from what a phone sent,
+// so two phones recording payments offline still add up.
+function docState(doc, lines, payments, isQuote) {
+  const c = v => Math.round((Number(v) || 0) * 100);
+  const sub = lines.reduce((s, l) => s + c(l.amount), 0), total = Math.max(0, sub - c(doc.discount)), paid = payments.reduce((s, t) => s + c(t.amount), 0);
+  const o = { subtotal: sub / 100, total: total / 100 };
+  if (isQuote) return o;
+  o.paid = paid / 100;
+  o.docStatus = doc.docStatus === 'draft' || doc.docStatus === 'void' ? doc.docStatus : total > 0 && paid >= total ? 'paid' : paid > 0 ? 'partPaid' : 'sent';
+  return o;
+}
+function refreshDoc(ss, cache, id) {
+  const table = readTable(ss, 'Invoices', cache).byId[id] ? 'Invoices' : readTable(ss, 'Quotes', cache).byId[id] ? 'Quotes' : null;
+  if (!table) return;
+  const T = readTable(ss, table, cache), doc = T.byId[id], liveRow = r => !r.deletedAt && r.status !== 'rejected';
+  const lines = readTable(ss, 'InvoiceLines', cache).list.filter(l => l.invoiceId === id && liveRow(l));
+  const pays = table === 'Invoices' ? readTable(ss, 'Transactions', cache).list.filter(t => t.invoiceId === id && t.kind === 'income' && liveRow(t)) : [];
+  const st = docState(doc, lines, pays, table === 'Quotes');
+  if (Object.keys(st).every(k => String(doc[k]) === String(st[k]))) return;
+  Object.assign(doc, st, { syncedAt: new Date().toISOString() });
+  ss.getSheetByName(table).getRange(T.rowNo[id], 1, 1, cols(table).length).setValues([cols(table).map(k => doc[k] === undefined || doc[k] === null ? '' : doc[k])]);
+}
+function nextNumber(table) {
+  const s = settings(), inv = table === 'Invoices', key = inv ? 'nextInvoiceNo' : 'nextQuoteNo', n = +s[key] || 1;
+  setSetting(key, n + 1);
+  return (s[inv ? 'invoicePrefix' : 'quotePrefix'] || (inv ? 'INV-' : 'QUO-')) + String(n).padStart(4, '0');
+}
+function settings() { const o = {}; readPlain('Settings').forEach(r => o[r.key] = r.value); return o; }
+function setSetting(key, value) {
+  const sh = book().getSheetByName('Settings'), v = sh.getDataRange().getValues();
+  for (let i = 1; i < v.length; i++) if (v[i][0] === key) { sh.getRange(i + 1, 2).setValue(value); return; }
+  sh.appendRow([key, value]);
+}
+function saveSettings(req, me) {
+  if (me.role !== 'owner') throw new Error('Only the owner can change the business profile');
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(25000)) throw fail('Busy, try again', 'busy');
+  try {
+    const before = settings(), changed = [];
+    PROFILE.forEach(k => { if (req.values && k in req.values) { const v = String(req.values[k] == null ? '' : req.values[k]).slice(0, 1000); if (String(before[k] || '') !== v) { setSetting(k, v); changed.push(k); } } });
+    if (changed.length) log(book(), me, String(req.device || ''), 'update', 'Settings', '', 'Edited business profile: ' + changed.join(', '), before, settings());
+    return { ok: true, settings: settings() };
+  } finally { lock.releaseLock(); }
+}
+
+// Invoice or quote as a PDF in Business/Invoices/YYYY-MM/, e.g. INV-0015_CustomerC.pdf
+function invoicePdf(req, me) {
+  const ss = book(), cache = {}, isQ = !!readTable(ss, 'Quotes', cache).byId[req.id], table = isQ ? 'Quotes' : 'Invoices';
+  const T = readTable(ss, table, cache), d = T.byId[req.id];
+  if (!d) throw new Error('Not synced yet: sync, then try the PDF again');
+  const s = settings(), cu = readTable(ss, 'Customers', cache).byId[d.customerId] || {};
+  const lines = readTable(ss, 'InvoiceLines', cache).list.filter(l => l.invoiceId === d.id && !l.deletedAt);
+  const pays = isQ ? [] : readTable(ss, 'Transactions', cache).list.filter(t => t.invoiceId === d.id && t.kind === 'income' && !t.deletedAt);
+  const blob = Utilities.newBlob(docHtml(d, s, cu, lines, pays, isQ), 'text/html', 'x.html').getAs('application/pdf')
+    .setName((d.number || 'DRAFT') + '_' + String(cu.name || 'Customer').replace(/[^\w\- ]+/g, '').replace(/\s+/g, '').slice(0, 40) + '.pdf');
+  if (d.pdfFileId) { try { DriveApp.getFileById(d.pdfFileId).setTrashed(true); } catch (x) {} }
+  const f = monthFolder('Invoices', d.issueDate).createFile(blob);
+  // shortcut: link sharing is set when asked (WhatsApp send); a Workspace admin policy may refuse it
+  if (req.share) { try { f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (x) {} }
+  if (!isQ) {
+    d.pdfFileId = f.getId(); d.syncedAt = new Date().toISOString();
+    ss.getSheetByName(table).getRange(T.rowNo[d.id], 1, 1, cols(table).length).setValues([cols(table).map(k => d[k] === undefined || d[k] === null ? '' : d[k])]);
+  }
+  log(ss, me, String(req.device || ''), 'pdf', table, d.id, 'Made PDF of ' + d.number, null, null);
+  return { fileId: f.getId(), url: f.getUrl() };
+}
+function docHtml(d, s, cu, lines, pays, isQ) {
+  const e = v => String(v == null ? '' : v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const m = v => 'RM ' + (Number(v) || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const dt = v => v ? Utilities.formatDate(new Date(v + 'T00:00:00'), TZ, 'd MMM yyyy') : '';
+  const paid = pays.reduce((a, t) => a + (Number(t.amount) || 0), 0), due = Math.max(0, (Number(d.total) || 0) - paid);
+  const nl = v => e(v).replace(/\n/g, '<br>');
+  return '<html><body style="font-family:Arial,sans-serif;font-size:11pt;color:#111;margin:30px">' +
+    '<table width="100%"><tr><td valign="top"><b style="font-size:16pt">' + e(s.businessName) + '</b><br>' + (s.ssmNo ? 'Reg. no: ' + e(s.ssmNo) + '<br>' : '') + nl(s.address) +
+    (s.phone ? '<br>' + e(s.phone) : '') + (s.email ? '<br>' + e(s.email) : '') + (s.tin ? '<br>TIN: ' + e(s.tin) : '') + (s.sstNo ? '<br>SST no: ' + e(s.sstNo) : '') + '</td>' +
+    '<td valign="top" align="right"><b style="font-size:20pt">' + (isQ ? 'QUOTATION' : 'INVOICE') + '</b><br>' + e(d.number || 'DRAFT') +
+    '<br>Date: ' + dt(d.issueDate) + (isQ ? '<br>Valid until: ' + dt(d.validUntil) : '<br>Due: ' + dt(d.dueDate)) + '</td></tr></table>' +
+    '<p><b>Bill to</b><br>' + e(cu.name) + '<br>' + nl(cu.address) + (cu.tin ? '<br>TIN: ' + e(cu.tin) : '') + (cu.regNo ? '<br>Reg. no: ' + e(cu.regNo) : '') + '</p>' +
+    '<table width="100%" cellpadding="6" style="border-collapse:collapse"><tr style="background:#eee"><th align="left">Description</th><th align="right">Qty</th><th align="right">Unit price</th><th align="right">Amount</th></tr>' +
+    lines.map(l => '<tr style="border-bottom:1px solid #ddd"><td>' + e(l.description) + '</td><td align="right">' + e(l.qty) + '</td><td align="right">' + m(l.unitPrice) + '</td><td align="right">' + m(l.amount) + '</td></tr>').join('') +
+    '<tr><td colspan="3" align="right">Subtotal</td><td align="right">' + m(d.subtotal) + '</td></tr>' +
+    (Number(d.discount) ? '<tr><td colspan="3" align="right">Discount</td><td align="right">-' + m(d.discount) + '</td></tr>' : '') +
+    '<tr><td colspan="3" align="right"><b>Total</b></td><td align="right"><b>' + m(d.total) + '</b></td></tr>' +
+    (isQ ? '' : (paid ? '<tr><td colspan="3" align="right">Paid</td><td align="right">-' + m(paid) + '</td></tr>' : '') + '<tr><td colspan="3" align="right"><b>Balance due</b></td><td align="right"><b>' + m(due) + '</b></td></tr>') +
+    '</table>' + (s.bankDetails && !isQ ? '<p><b>Payment details</b><br>' + nl(s.bankDetails) + '</p>' : '') + (s.invoiceNote ? '<p>' + nl(s.invoiceNote) + '</p>' : '') +
+    '<p style="color:#777;font-size:9pt">' + (s.sstNo ? '' : 'Not registered for SST. ') + 'Computer-generated document; no signature required.</p></body></html>';
+}
+
 /* ---------------- run once from the editor ---------------- */
 // Creates every tab with its headers, default categories and settings, and the Drive folders.
 // Safe to run again: it only adds what is missing.
@@ -227,6 +332,8 @@ function setup() {
   }
   const st = ss.getSheetByName('Settings');
   if (st.getLastRow() < 2) [['businessName', 'My Business'], ['invoicePrefix', 'INV-'], ['nextInvoiceNo', 1], ['defaultTerms', 14], ['approvalMode', 'partnerNeedsOwner'], ['taxRate', ''], ['digestEmail', 'off'], ['theme', 'dark']].forEach(r => st.appendRow(r));
+  const have = settings();   // keys added in later phases, without touching ones already set
+  [['quotePrefix', 'QUO-'], ['nextQuoteNo', 1], ['businessType', 'sole'], ['fyEnd', '12-31']].forEach(r => { if (!(r[0] in have)) st.appendRow(r); });
   const m = ss.getSheetByName('Members');
   if (m.getLastRow() < 2) m.appendRow([Session.getEffectiveUser().getEmail(), 'Owner', 'owner', true]);
   ['Receipts', 'Invoices', 'Bills', 'Branding'].forEach(n => { const r = DriveApp.getFolderById(prop('ROOT_FOLDER_ID')); if (!r.getFoldersByName(n).hasNext()) r.createFolder(n); });
@@ -252,5 +359,12 @@ function testCore() {
   a(receiptName('2026-12-04', "Kedai Ah Seng & Co.", 380, 'jpg') === '2026-12-04_KedaiAhSengCo_380.00.jpg', 'receipt name');
   const c = clean('Transactions', { id: 'abcdefgh1', amount: '12.345', date: '2026-12-04', junk: 'x' });
   a(c.amount === 12.35 && c.junk === undefined && c.date === '2026-12-04', 'clean row');
+  const inv = { discount: 10, docStatus: 'sent' }, L = [{ amount: 100.1 }, { amount: 0.2 }];
+  let st = docState(inv, L, [], false);
+  a(st.subtotal === 100.3 && st.total === 90.3 && st.docStatus === 'sent', 'invoice totals in cents');
+  st = docState(inv, L, [{ amount: 40 }], false); a(st.paid === 40 && st.docStatus === 'partPaid', 'part paid');
+  st = docState(inv, L, [{ amount: 40 }, { amount: 50.3 }], false); a(st.docStatus === 'paid', 'two payments settle it');
+  a(docState({ docStatus: 'draft' }, L, [], false).docStatus === 'draft', 'draft stays draft');
+  a(docState({ docStatus: 'void' }, L, [{ amount: 5 }], false).docStatus === 'void', 'void stays void');
   return 'All core tests passed';
 }

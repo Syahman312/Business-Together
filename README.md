@@ -2,17 +2,21 @@
 
 A shared finance tracker for the business. It works on iPhone, iPad, Android and PC. It is one `index.html` PWA on GitHub Pages. Data lives in a Google Sheet, and receipts are saved in Google Drive.
 
-## Status: phase 1 (core) built
+## Status: phases 1 and 2 built
 
 | Built | Not yet |
 |---|---|
-| PWA shell: works offline, can be installed. Dark, light or follow-device theme. | Sales and invoices (phase 2) |
-| Phone tab bar with + button; PC/iPad top nav and tile grid | Bills and recurring (phase 3) |
-| Sign in with Google; server checks the `Members` tab | Approval, activity log screen, restore (phase 4) |
-| Accounts, categories, expenses with receipt photo upload to Drive `Receipts/YYYY-MM/` | Reports (phase 5) |
-| IndexedDB copy on each device, outbox queue, sync pill, sync card in Settings | WhatsApp, OCR, close, targets, tax, Ledger link (phases 6–8) |
+| **Phase 1:** offline PWA, Google sign-in with the Members check, accounts, categories, expenses with receipt photos filed in Drive, sync pill | Bills, recurring, budget (phase 3) |
+| **Phase 2:** customers, items, invoices with lines, discounts, part payments, quotations turned into invoices, invoice/quotation PDFs filed in Drive `Invoices/YYYY-MM/`, send by WhatsApp, business profile (owner edits) | Approvals, activity log screen (phase 4) · Reports (phase 5) · reminders, OCR (6) · close, tax (7) · Ledger link (8) |
 
-The server already writes every change to the `Log` tab, with the before and after versions. The screen that shows this log comes in phase 4.
+Invoice numbers are given by the server at sync, so two phones never make the same number. Totals, amount paid and status are also worked out on the server from the lines and payments. Revenue counts when an invoice is issued (accrual basis); a payment against it only moves cash.
+
+### Updating the server after a new phase
+
+1. Copy the new `apps-script/Code.gs` from GitHub and paste it over the old one in Apps Script. Save.
+2. Run `setup()` once. It adds the new columns and settings and leaves your data alone.
+3. Run `testCore()`. It should finish with no error.
+4. Deploy → Manage deployments → ✏️ → Version: **New version** → Deploy. The link stays the same.
 
 ## Does it connect to Ledger (Finance-Tracker)?
 

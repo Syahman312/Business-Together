@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
@@ -24,6 +24,17 @@ assert.deepStrictEqual([m.revenue, m.expenses, m.net], [1000, 400, 600], 'P&L: n
 assert.strictEqual(A.balance({ id: 'b', openingBalance: 500 }, T), 500 + 1000 - 400 - 100 - 200);
 assert.strictEqual(A.balance({ id: 't', openingBalance: 0 }, T), 100, 'transfer lands in the other account');
 assert.strictEqual(A.byCategory(T, '2026-12', 'expense')[0].id, 'stock');
+
+// sales: accrual revenue, payments are not revenue twice, invoice maths
+const INV = [{ id: 'i1', issueDate: '2026-12-02', total: 500, docStatus: 'sent' }, { id: 'i2', issueDate: '2026-12-03', total: 99, docStatus: 'draft' }, { id: 'i3', issueDate: '2026-12-03', total: 70, docStatus: 'void' }];
+const T2 = T.concat([{ kind: 'income', amount: 200, accountId: 'b', date: '2026-12-09', invoiceId: 'i1' }]);
+assert.strictEqual(A.monthTotals(T2, '2026-12', INV).revenue, 1500, 'invoice counts when issued; its payment, drafts and voids do not');
+assert.strictEqual(A.balance({ id: 'b', openingBalance: 500 }, T2), 1000, 'payment still moves cash');
+assert.strictEqual(A.lineAmount(3, 19.99), 59.97); assert.strictEqual(A.lineAmount(0.5, 0.15), 0.08);
+let d = A.docState({ discount: 10, docStatus: 'sent' }, [{ amount: 100.1 }, { amount: 0.2 }, { amount: 5, deletedAt: 'x' }], [{ amount: 40 }]);
+assert.deepStrictEqual([d.total, d.paid, d.balance, d.docStatus], [90.3, 40, 50.3, 'partPaid']);
+assert.strictEqual(A.docState({ docStatus: 'sent' }, [{ amount: 10 }], [{ amount: 10 }]).docStatus, 'paid');
+assert.ok(A.isOverdue('sent', '2026-12-01', '2026-12-06') && !A.isOverdue('paid', '2026-12-01', '2026-12-06'));
 
 // 2. Code.gs pure parts, with tiny stand-ins for Apps Script services
 const gs = fs.readFileSync(path.join(root, 'apps-script', 'Code.gs'), 'utf8');

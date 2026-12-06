@@ -159,12 +159,23 @@ function effect(t, accId) {
   return 0;
 }
 function balance(acc, txs) { return fromCents(toCents(acc.openingBalance) + txs.filter(live).reduce((s, t) => s + effect(t, acc.id), 0)); }
-// revenue, expenses, net for one month; transfers and owner money are not profit
-function monthTotals(txs, month) {
+// revenue, expenses, net for one month; transfers and owner money are not profit.
+// Accrual basis: an invoice counts when issued; a payment against it only moves cash.
+function monthTotals(txs, month, invoices) {
   let inc = 0, exp = 0;
-  txs.filter(t => live(t) && monthOf(t.date) === month).forEach(t => { if (t.kind === 'income') inc += toCents(t.amount); if (t.kind === 'expense') exp += toCents(t.amount); });
+  txs.filter(t => live(t) && monthOf(t.date) === month).forEach(t => { if (t.kind === 'income' && !t.invoiceId) inc += toCents(t.amount); if (t.kind === 'expense') exp += toCents(t.amount); });
+  (invoices || []).filter(i => live(i) && issued(i) && monthOf(i.issueDate) === month).forEach(i => { inc += toCents(i.total); });
   return { revenue: fromCents(inc), expenses: fromCents(exp), net: fromCents(inc - exp) };
 }
+const issued = i => i.docStatus !== 'draft' && i.docStatus !== 'void';
+const lineAmount = (qty, price) => fromCents(Math.round((Number(qty) || 0) * toCents(price)));
+// same rule as docState() in Code.gs: totals and status come from lines and payments
+function docState(doc, lines, pays) {
+  const sub = lines.filter(live).reduce((s, l) => s + toCents(l.amount), 0), total = Math.max(0, sub - toCents(doc.discount)), paid = pays.filter(live).reduce((s, t) => s + toCents(t.amount), 0);
+  const st = doc.docStatus === 'draft' || doc.docStatus === 'void' ? doc.docStatus : total > 0 && paid >= total ? 'paid' : paid > 0 ? 'partPaid' : 'sent';
+  return { subtotal: fromCents(sub), total: fromCents(total), paid: fromCents(paid), balance: fromCents(Math.max(0, total - paid)), docStatus: st };
+}
+const isOverdue = (st, dueDate, today) => (st === 'sent' || st === 'partPaid') && !!dueDate && dueDate < today;
 function byCategory(txs, month, kind) {
   const m = {};
   txs.filter(t => live(t) && t.kind === kind && monthOf(t.date) === month).forEach(t => { m[t.categoryId || ''] = (m[t.categoryId || ''] || 0) + toCents(t.amount); });
@@ -180,8 +191,8 @@ const CONFIG = {
 };
 
 /* ================= state ================= */
-const TABLES = ['Accounts', 'Categories', 'Transactions'];
-const S = { rows: Object.fromEntries(TABLES.map(t => [t, new Map()])), members: [], me: null, session: null, outbox: [], sync: { state: 'idle', last: '', error: '', fails: 0 }, month: monthOf(todayMY()) };
+const TABLES = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes'];
+const S = { rows: Object.fromEntries(TABLES.map(t => [t, new Map()])), members: [], settings: {}, me: null, session: null, outbox: [], sync: { state: 'idle', last: '', error: '', fails: 0 }, month: monthOf(todayMY()) };
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const all = t => [...S.rows[t].values()];
@@ -208,6 +219,7 @@ async function loadLocal() {
   S.outbox = await getAll('outbox');
   S.sync.last = (await meta('lastSync')) || '';
   S.members = (await meta('members')) || [];
+  S.settings = (await meta('settings')) || {};
 }
 const putRow = (table, row) => { S.rows[table].set(row.id, row); return tx('rows', 'readwrite', s => s.put({ k: table + ':' + row.id, table, row })); };
 
@@ -307,8 +319,13 @@ async function doSync() {
     for (const o of sent) await unqueue(o.n);
     (res.results || []).filter(x => x.error).forEach(x => toast('Not saved: ' + x.error));
     const pending = new Set(S.outbox.filter(o => o.type === 'row').map(o => o.table + ':' + o.id));
-    for (const { table, row } of res.rows || []) if (S.rows[table] && !pending.has(table + ':' + row.id)) await putRow(table, row);
-    S.members = res.members || S.members; S.me = res.me;
+    for (const { table, row } of res.rows || []) {
+      const cur = S.rows[table] && S.rows[table].get(row.id);
+      // a local edit made while this request was out is newer: keep it, it goes up next run
+      if (S.rows[table] && !pending.has(table + ':' + row.id) && !(cur && String(cur.updatedAt) > String(row.updatedAt))) await putRow(table, row);
+    }
+    S.members = res.members || S.members; S.me = res.me; S.settings = res.settings || S.settings;
+    await meta('settings', S.settings);
     await meta('members', S.members); await meta('lastSync', S.sync.last = res.now);
     S.sync.state = 'ok'; S.sync.error = ''; S.sync.fails = 0;
   } catch (e) {
@@ -350,29 +367,31 @@ function render() {
   $('#title').textContent = v === 'home' ? (innerWidth >= 768 ? 'Dashboard' : 'Home') : VIEWS[v];
   document.querySelectorAll('.tabbar a, .topnav a').forEach(a => a.getAttribute('href') === '#' + v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   $('#avatars').innerHTML = S.members.map(m => av(m.email)).join('');
-  $('#view').innerHTML = ({ home: viewHome, sales: () => soon('Sales', 'Invoices, quotations and customers arrive in phase 2.'), expenses: viewExpenses, reports: () => soon('Reports', 'P&L, balance sheet and aging arrive in phase 5.'), settings: viewSettings })[v]();
+  $('#view').innerHTML = ({ home: viewHome, sales: viewSales, expenses: viewExpenses, reports: () => soon('Reports', 'P&L, balance sheet and aging arrive in phase 5.'), settings: viewSettings })[v]();
   paintPill();
 }
 const soon = (t, msg) => `<div class="card empty"><h3>${t}</h3><p>${msg}</p></div>`;
 
 function viewHome() {
-  const A = accounts(), T = txs(), m = monthOf(todayMY()), now = monthTotals(T, m), prev = monthTotals(T, addMonths(m, -1));
+  const A = accounts(), T = txs(), I = invoices(), m = monthOf(todayMY()), now = monthTotals(T, m, I), prev = monthTotals(T, addMonths(m, -1), I);
+  const open = I.map(inv).filter(x => ['sent', 'partPaid', 'overdue'].includes(x.shown)), late = open.filter(x => x.shown === 'overdue');
   const cash = fromCents(A.filter(isCash).reduce((s, a) => s + toCents(balance(a, T)), 0));
   const diff = (a, b, good) => { const d = fromCents(toCents(a) - toCents(b)); return `<span class="${(d >= 0) === good ? 'pos' : 'neg'}">${d >= 0 ? '+' : ''}${fmt(d)}</span> vs last month`; };
-  const latest = T.slice().sort((a, b) => String(b.updatedAt).localeCompare(a.updatedAt)).slice(0, 8);
+  const latest = T.filter(t => !t.deletedAt).slice().sort((a, b) => String(b.updatedAt).localeCompare(a.updatedAt)).slice(0, 8);
   return `<div class="bento">
   <section class="card span2"><h2>Cash position</h2><div class="big">${money(cash)}</div>
     <div class="scroller" style="margin-top:14px">${A.map(a => `<div class="acct"><div class="muted" style="font-size:13px;font-weight:700">${esc(a.name)}</div><div class="mid">${money(balance(a, T))}</div><div class="muted" style="font-size:12px">${esc(a.type)}</div></div>`).join('') || `<button class="btn" data-act="acct">+ Add your first account</button>`}</div></section>
   <section class="card"><h2>Revenue · this month</h2><div class="mid">${money(now.revenue)}</div><div class="muted" style="font-size:13px">${diff(now.revenue, prev.revenue, true)}</div></section>
   <section class="card"><h2>Expenses · this month</h2><div class="mid">${money(now.expenses)}</div><div class="muted" style="font-size:13px">${diff(now.expenses, prev.expenses, false)}</div></section>
   <section class="card"><h2>Net profit · this month</h2><div class="mid ${now.net < 0 ? 'neg' : ''}">${money(now.net)}</div><div class="muted" style="font-size:13px">${diff(now.net, prev.net, true)}</div></section>
+  <section class="card"><h2>To collect</h2><div class="mid">${money(open.reduce((a, x) => a + x.balance, 0))}</div><div class="muted" style="font-size:13px">${open.length} unpaid · <span class="${late.length ? 'neg' : ''}">${late.length} overdue</span></div><a href="#sales" class="btn" style="display:inline-flex;align-items:center;margin-top:10px;text-decoration:none">Open sales</a></section>
   <section class="card span2"><h2>Latest activity</h2>${latest.length ? `<ul class="list">${latest.map(txRow).join('')}</ul>` : '<p class="empty">Nothing yet. Tap + to add an expense.</p>'}</section>
   </div>`;
 }
 function txRow(t) {
   const c = cat(t.categoryId), out = t.kind === 'expense' || t.kind === 'ownerDraw';
   const rc = t.kind !== 'expense' ? '' : t.fileId ? '<span class="pill p-lime">Receipt</span>' : S.outbox.some(o => o.type === 'file' && o.id === t.id) ? '<span class="pill p-lav">Uploading</span>' : '<span class="pill p-coral">No receipt</span>';
-  return `<li style="${t.deletedAt ? 'opacity:.45' : ''}"><button class="item" data-edit="${t.id}">${av(t.createdBy)}<span class="grow"><b>${esc(t.shop || (c && c.name) || t.kind)}</b><br><span class="muted" style="font-size:13px">${esc(t.date)} · ${esc(c ? c.name : 'No category')}${t.deletedAt ? ' · deleted' : ''}${pending(t.id) ? ' · not synced' : ''}</span></span>
+  return `<li style="${t.deletedAt ? 'opacity:.45' : ''}"><button class="item" ${t.invoiceId ? `data-act="doc" data-id="${t.invoiceId}"` : `data-edit="${t.id}"`}>${av(t.createdBy)}<span class="grow"><b>${esc(t.shop || (c && c.name) || t.kind)}</b><br><span class="muted" style="font-size:13px">${esc(t.date)} · ${esc(c ? c.name : 'No category')}${t.deletedAt ? ' · deleted' : ''}${pending(t.id) ? ' · not synced' : ''}</span></span>
     <span style="text-align:right"><b class="${out ? '' : 'pos'}">${out ? '-' : '+'}${money(t.amount)}</b><br>${rc}</span></button></li>`;
 }
 
@@ -397,13 +416,14 @@ function viewSettings() {
     <p class="muted" style="font-size:13px">Last synced: ${esc(ago(S.sync.last))} · ${S.outbox.length} change(s) waiting${S.sync.error ? `<br><span class="neg">${esc(S.sync.error)}</span>` : ''}</p>
     <p style="font-size:13px">${CONFIG.API_URL ? '✓ Google Sheet &amp; Drive connected' : '<span class="neg">Not connected: API_URL missing in index.html</span>'}</p>
     ${S.sync.error && /sign/i.test(S.sync.error) ? '<button class="btn" data-act="resign">Sign in again</button>' : ''}</section>
+  <section class="card"><h2>Business profile</h2><p style="margin:0 0 10px"><b>${esc(S.settings.businessName || 'Not set')}</b><br><span class="muted" style="font-size:13px">${esc(BTYPES[S.settings.businessType] || '')}${S.settings.fyEnd ? ' · year ends ' + esc(S.settings.fyEnd) : ''}</span></p><button class="btn" data-act="profile">${S.me && S.me.role !== 'owner' ? 'View' : 'Edit'} profile</button></section>
   <section class="card"><h2>Shared with</h2><ul class="list">${S.members.map(m => `<li>${av(m.email)}<span class="grow">${esc(m.name)}<br><span class="muted" style="font-size:13px">${esc(m.email)}</span></span><span class="pill ${m.role === 'owner' ? 'p-lime' : 'p-lav'}">${m.role}</span></li>`).join('') || '<li class="muted">Members show after the first sync.</li>'}</ul>
     <p class="muted" style="font-size:13px">To invite: add a row to the Members tab of the Sheet.</p></section>
   <section class="card"><div class="row spread"><h2>Accounts</h2><button class="btn" data-act="acct">+ Add</button></div><ul class="list">${A.map(a => `<li><button class="item" data-acct="${a.id}"><span class="grow"><b>${esc(a.name)}</b><br><span class="muted" style="font-size:13px">${esc(a.type)}</span></span>${money(balance(a, txs()))}</button></li>`).join('') || '<li class="muted">No accounts yet.</li>'}</ul></section>
   <section class="card"><div class="row spread"><h2>Categories</h2><button class="btn" data-act="cat">+ Add</button></div>${['expense', 'income'].map(k => `<h3 style="font-size:13px;margin:12px 0 0" class="muted">${k === 'expense' ? 'Expenses' : 'Income'}</h3><ul class="list">${C.filter(x => x.kind === k).sort((a, b) => a.name.localeCompare(b.name)).map(x => `<li><button class="item" data-cat="${x.id}"><span class="grow">${esc(x.name)}</span><span class="muted" style="font-size:12px">${esc(GROUPS[x.group] || '')}</span></button></li>`).join('')}</ul>`).join('')}</section>
   <section class="card"><h2>Appearance</h2><div class="chips" role="radiogroup" aria-label="Theme">${['dark', 'light', 'system'].map(x => `<button class="btn ${theme === x ? 'primary' : ''}" role="radio" aria-checked="${theme === x}" data-theme="${x}">${x === 'system' ? 'Follow device' : x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></section>
   <section class="card"><h2>Signed in</h2><p>${esc(S.session.name)}<br><span class="muted">${esc(S.session.email)}${S.me ? ' · ' + S.me.role : ''}</span></p><button class="btn danger" data-act="signout">Sign out</button>
-    <p class="muted" style="font-size:12px;margin-top:14px">Coming next: business profile, targets &amp; tax, month-end close, activity log, reminders, backup.</p></section>
+    <p class="muted" style="font-size:12px;margin-top:14px">Coming next: budget, targets &amp; tax, month-end close, activity log, reminders, backup.</p></section>
   </div>`;
 }
 const GROUPS = { costOfSales: 'Cost of sales', opex: 'Operating', other: 'Other' };
@@ -416,7 +436,7 @@ const opt = (list, sel, blank) => (blank ? `<option value="">${blank}</option>` 
 function plusMenu() {
   openDlg(`<h3 id="dlgtitle">Add new</h3><div class="menu">
     <button data-act="expense">🧾 New expense</button><button data-act="snap">📷 Snap receipt</button>
-    <button disabled>📄 New invoice <span class="muted">· phase 2</span></button><button disabled>💵 Receive payment <span class="muted">· phase 2</span></button><button disabled>👤 Owner draw <span class="muted">· phase 8</span></button>
+    <button data-act="newinv">📄 New invoice</button><button data-act="receive">💵 Receive payment</button><button data-act="newquote">📝 New quotation</button><button disabled>👤 Owner draw <span class="muted">· phase 8</span></button>
     </div><button class="btn" style="width:100%;margin-top:14px" data-act="close">Cancel</button>`);
 }
 
@@ -493,10 +513,261 @@ async function softDelete(table, id, what) {
   dlg.close(); toast('Deleted');
 }
 
+/* ================= sales ================= */
+const ST = { draft: ['p-grey', 'Draft'], sent: ['p-lav', 'Sent'], partPaid: ['p-amber', 'Part paid'], paid: ['p-lime', 'Paid'], overdue: ['p-coral', 'Overdue'], void: ['p-grey', 'Void'],
+  accepted: ['p-lime', 'Accepted'], declined: ['p-coral', 'Declined'], converted: ['p-lime', 'Invoiced'] };
+const customer = id => S.rows.Customers.get(id) || { name: 'No customer' };
+const linesOf = id => alive('InvoiceLines').filter(l => l.invoiceId === id);
+const paysOf = id => alive('Transactions').filter(t => t.invoiceId === id && t.kind === 'income');
+// display state of an invoice: worked out from its lines and payments, as the server does
+function inv(i) { const s = docState(i, linesOf(i.id), paysOf(i.id)); s.shown = isOverdue(s.docStatus, i.dueDate, todayMY()) ? 'overdue' : s.docStatus; return s; }
+const pill = st => `<span class="pill ${(ST[st] || ST.draft)[0]}">${(ST[st] || [, st])[1]}</span>`;
+const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const invoices = () => alive('Invoices');
+const docNo = d => d.number || (pending(d.id) ? 'Numbered at sync' : 'No number');
+const salesCat = () => (alive('Categories').find(c => c.kind === 'income' && /^sales$/i.test(c.name)) || alive('Categories').find(c => c.kind === 'income') || {}).id || '';
+
+function viewSales() {
+  const tab = S.salesTab || 'invoices', tabs = [['invoices', 'Invoices'], ['quotes', 'Quotations'], ['customers', 'Customers'], ['items', 'Items']];
+  const head = `<div class="chips" role="tablist" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="btn ${tab === k ? 'primary' : ''}" role="tab" aria-selected="${tab === k}" data-act="stab" data-id="${k}">${l}</button>`).join('')}</div>`;
+  return head + ({ invoices: salesInvoices, quotes: salesQuotes, customers: salesCustomers, items: salesItems })[tab]();
+}
+function salesInvoices() {
+  const I = invoices().map(i => Object.assign({}, i, { s: inv(i) })), open = I.filter(i => ['sent', 'partPaid', 'overdue'].includes(i.s.shown));
+  const owed = fromCents(open.reduce((a, i) => a + toCents(i.s.balance), 0)), late = open.filter(i => i.s.shown === 'overdue');
+  const months = [...Array(6)].map((_, k) => addMonths(monthOf(todayMY()), k - 5));
+  const got = months.map(m => fromCents(alive('Transactions').filter(t => t.kind === 'income' && t.invoiceId && live(t) && monthOf(t.date) === m).reduce((a, t) => a + toCents(t.amount), 0)));
+  const max = Math.max(1, ...got), f = S.salesFilter || 'all';
+  const list = I.filter(i => f === 'all' || i.s.shown === f).sort((a, b) => String(b.issueDate).localeCompare(a.issueDate) || String(b.number).localeCompare(a.number));
+  const chips = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['partPaid', 'Part paid'], ['overdue', 'Overdue'], ['paid', 'Paid']];
+  return `<div class="bento">
+  <section class="card"><h2>Outstanding</h2><div class="big">${money(owed)}</div><p class="muted" style="font-size:13px;margin:6px 0 12px">${open.length} unpaid · <span class="${late.length ? 'neg' : ''}">${late.length} overdue (${fmt(late.reduce((a, i) => a + i.s.balance, 0))})</span></p>
+    <button class="btn primary" data-act="newinv">New invoice</button></section>
+  <section class="card"><h2>Collected per month</h2><div class="row" style="align-items:flex-end;gap:8px;height:120px">${months.map((m, k) => `<div style="flex:1;text-align:center"><div title="${fmt(got[k])}" style="height:${Math.round(got[k] / max * 90)}px;min-height:2px;background:var(--lime);border-radius:8px"></div><div class="muted" style="font-size:11px;margin-top:4px">${new Date(m + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'short' })}</div></div>`).join('')}</div>
+    <p class="muted" style="font-size:12px;margin:8px 0 0">This month: ${fmt(got[5])}</p></section>
+  <section class="card span2"><div class="chips" role="group" aria-label="Filter by status" style="margin-bottom:8px">${chips.map(([k, l]) => `<button class="btn ${f === k ? 'primary' : ''}" aria-pressed="${f === k}" data-act="sfilter" data-id="${k}">${l}</button>`).join('')}</div>
+    ${list.length ? `<ul class="list">${list.map(i => `<li><button class="item" data-act="doc" data-id="${i.id}">${av(i.createdBy)}<span class="grow"><b>${esc(docNo(i))}</b> · ${esc(customer(i.customerId).name)}<br><span class="muted" style="font-size:13px">Issued ${esc(i.issueDate)} · due ${esc(i.dueDate || '—')}</span></span>
+      <span style="text-align:right"><b>${money(i.s.shown === 'paid' || i.s.shown === 'draft' || i.s.shown === 'void' ? i.s.total : i.s.balance)}</b><br>${pill(i.s.shown)}</span></button></li>`).join('')}</ul>` : '<p class="empty">No invoices here yet.</p>'}</section></div>`;
+}
+function salesQuotes() {
+  const Q = alive('Quotes').sort((a, b) => String(b.issueDate).localeCompare(a.issueDate));
+  return `<div class="card"><div class="row spread"><h2>Quotations</h2><button class="btn primary" data-act="newquote">New quotation</button></div>
+  ${Q.length ? `<ul class="list">${Q.map(q => { const s = docState(q, linesOf(q.id), []); return `<li><button class="item" data-act="doc" data-id="${q.id}">${av(q.createdBy)}<span class="grow"><b>${esc(docNo(q))}</b> · ${esc(customer(q.customerId).name)}<br><span class="muted" style="font-size:13px">Issued ${esc(q.issueDate)} · valid until ${esc(q.validUntil || '—')}</span></span><span style="text-align:right"><b>${money(s.total)}</b><br>${pill(q.docStatus || 'draft')}</span></button></li>`; }).join('')}</ul>` : '<p class="empty">No quotations yet.</p>'}</div>`;
+}
+function salesCustomers() {
+  const C = alive('Customers').sort((a, b) => a.name.localeCompare(b.name));
+  const owes = id => fromCents(invoices().filter(i => i.customerId === id).reduce((a, i) => { const s = inv(i); return a + (['sent', 'partPaid'].includes(s.docStatus) ? toCents(s.balance) : 0); }, 0));
+  return `<div class="card"><div class="row spread"><h2>Customers</h2><button class="btn primary" data-act="cust">+ Add</button></div>
+  ${C.length ? `<ul class="list">${C.map(c => `<li><button class="item" data-act="cust" data-id="${c.id}"><span class="grow"><b>${esc(c.name)}</b><br><span class="muted" style="font-size:13px">${esc(c.phone || 'No phone')} · ${esc(c.terms || 0)} days</span></span><span>${owes(c.id) ? money(owes(c.id)) : ''}</span></button></li>`).join('')}</ul>` : '<p class="empty">No customers yet.</p>'}</div>`;
+}
+function salesItems() {
+  const I = alive('Items').sort((a, b) => a.name.localeCompare(b.name));
+  return `<div class="card"><div class="row spread"><h2>Products &amp; services</h2><button class="btn primary" data-act="item">+ Add</button></div>
+  ${I.length ? `<ul class="list">${I.map(x => `<li><button class="item" data-act="item" data-id="${x.id}"><span class="grow"><b>${esc(x.name)}</b><br><span class="muted" style="font-size:13px">${x.kind === 'product' ? 'Product' : 'Service'}${x.active === 'false' ? ' · hidden' : ''}</span></span>${money(x.unitPrice)}</button></li>`).join('')}</ul>` : '<p class="empty">No items yet. Items fill invoice lines quickly.</p>'}</div>`;
+}
+
+/* --- invoice / quotation form --- */
+function docForm(table, id, from) {
+  const C = alive('Customers').sort((a, b) => a.name.localeCompare(b.name));
+  if (!C.length) { toast('Add a customer first'); return custForm(); }
+  const q = table === 'Quotes', today = todayMY(), terms = +(S.settings.defaultTerms || 14);
+  const d = id ? S.rows[table].get(id) : { customerId: C[0].id, issueDate: today, dueDate: addDays(today, +C[0].terms || terms), validUntil: addDays(today, 30), discount: 0, docStatus: 'draft' };
+  const L = id ? linesOf(id) : [{}];
+  const items = alive('Items').filter(x => x.active !== 'false');
+  openDlg(`<form id="docform"><h3 id="dlgtitle">${id ? 'Edit ' : 'New '}${q ? 'quotation' : 'invoice'}${d.number ? ' ' + esc(d.number) : ''}</h3>
+    <label for="d-cust">Customer</label><select id="d-cust" name="customerId" required>${opt(C, d.customerId)}</select>
+    <div class="row" style="gap:8px"><span class="grow"><label for="d-iss">Issue date</label><input id="d-iss" type="date" name="issueDate" required value="${esc(d.issueDate)}"></span>
+      <span class="grow"><label for="d-due">${q ? 'Valid until' : 'Due date'}</label><input id="d-due" type="date" name="${q ? 'validUntil' : 'dueDate'}" required value="${esc(q ? d.validUntil : d.dueDate)}"></span></div>
+    <datalist id="itemlist">${items.map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
+    <label>Lines</label><div id="lines">${L.map(lineRow).join('')}</div>
+    <button type="button" class="btn" data-act="addline" style="margin-top:8px">+ Add line</button>
+    <label for="d-disc">Discount (RM)</label><input id="d-disc" name="discount" inputmode="decimal" value="${toCents(d.discount) / 100 || ''}" placeholder="0.00">
+    <p class="row spread" style="font-size:18px"><b>Total</b><b id="d-total"></b></p>
+    <input type="hidden" name="id" value="${esc(id || '')}"><input type="hidden" name="table" value="${table}">
+    <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">${id && (d.docStatus === 'draft' || q) ? '<button type="button" class="btn danger" data-act="deldoc">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button>
+      ${q ? '<button class="btn primary" value="sent">Save</button>' : `${d.docStatus === 'draft' ? '<button class="btn" value="draft">Save draft</button>' : ''}<button class="btn primary" value="sent">${d.docStatus === 'draft' ? 'Save &amp; issue' : 'Save'}</button>`}</div></form>`);
+  docTotal();
+}
+const lineRow = l => `<div class="line card" style="background:var(--card2);padding:10px;margin:8px 0;border-radius:16px"><input type="hidden" name="lid" value="${esc(l.id || '')}">
+  <label class="hide">Description</label><input name="desc" list="itemlist" aria-label="Description" placeholder="Description" required value="${esc(l.description || '')}">
+  <div class="row" style="gap:8px;margin-top:8px"><input name="qty" aria-label="Quantity" inputmode="decimal" style="flex:0 0 22%" value="${l.qty != null ? l.qty : 1}">
+  <input name="price" aria-label="Unit price (RM)" inputmode="decimal" placeholder="Unit price" style="flex:1;min-width:0" value="${l.unitPrice != null ? toCents(l.unitPrice) / 100 : ''}">
+  <b class="amt" style="text-align:right;white-space:nowrap;font-size:14px"></b><button type="button" class="iconbtn" aria-label="Remove line" data-act="rmline">✕</button></div></div>`;
+const num = v => Number(String(v || '').replace(/,/g, '.')) || 0;
+function docTotal() {
+  const f = $('#docform'); if (!f) return;
+  let sub = 0;
+  f.querySelectorAll('.line').forEach(r => { const a = lineAmount(num(r.querySelector('[name=qty]').value), num(r.querySelector('[name=price]').value)); r.querySelector('.amt').textContent = fmt(a); sub += toCents(a); });
+  $('#d-total').textContent = fmt(fromCents(Math.max(0, sub - toCents(num(f.discount.value)))));
+}
+async function saveDoc(form, status) {
+  const d = Object.fromEntries(new FormData(form)), table = d.table, q = table === 'Quotes';
+  const rows = [...form.querySelectorAll('.line')].map(r => ({ id: r.querySelector('[name=lid]').value, description: r.querySelector('[name=desc]').value.trim(), qty: num(r.querySelector('[name=qty]').value), unitPrice: fromCents(toCents(num(r.querySelector('[name=price]').value))) })).filter(l => l.description);
+  if (!rows.length) return toast('Add at least one line');
+  if (rows.some(l => !(l.qty > 0))) return toast('Quantity must be above 0');
+  const base = d.id ? S.rows[table].get(d.id) : {};
+  const doc = Object.assign({}, base, { customerId: d.customerId, issueDate: d.issueDate, discount: fromCents(toCents(num(d.discount))) }, q ? { validUntil: d.validUntil, docStatus: base.docStatus || 'sent' } : { dueDate: d.dueDate, docStatus: base.docStatus && base.docStatus !== 'draft' ? base.docStatus : status });
+  const r = await save(table, doc, true);
+  const keep = new Set();
+  for (const l of rows) { const old = l.id ? S.rows.InvoiceLines.get(l.id) : {}; const n = await save('InvoiceLines', Object.assign({}, old, { invoiceId: r.id, description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: lineAmount(l.qty, l.unitPrice) }), true); keep.add(n.id); }
+  for (const l of linesOf(r.id)) if (!keep.has(l.id)) await save('InvoiceLines', Object.assign({}, l, { deletedAt: new Date().toISOString() }), true);
+  // shown totals also kept on the row for the Sheet; the server works them out again
+  const s = docState(r, linesOf(r.id), q ? [] : paysOf(r.id));
+  await save(table, Object.assign({}, S.rows[table].get(r.id), { subtotal: s.subtotal, total: s.total }, q ? {} : { paid: s.paid }));
+  dlg.close(); toast('Saved'); docView(r.id);
+}
+
+/* --- detail --- */
+function docView(id) {
+  const q = S.rows.Quotes.has(id), d = (q ? S.rows.Quotes : S.rows.Invoices).get(id); if (!d) return;
+  const c = customer(d.customerId), L = linesOf(id), s = q ? docState(d, L, []) : inv(d), P = q ? [] : paysOf(id);
+  const st = q ? d.docStatus || 'draft' : s.shown, owner = !S.me || S.me.role === 'owner';
+  openDlg(`<div class="row spread"><h3 id="dlgtitle" style="margin:0">${q ? 'Quotation' : 'Invoice'} ${esc(docNo(d))}</h3>${pill(st)}</div>
+    <p class="muted" style="margin:6px 0 12px">${esc(c.name)} · issued ${esc(d.issueDate)} · ${q ? 'valid until ' + esc(d.validUntil || '—') : 'due ' + esc(d.dueDate || '—')}</p>
+    <ul class="list">${L.map(l => `<li><span class="grow">${esc(l.description)}<br><span class="muted" style="font-size:13px">${esc(l.qty)} × ${fmt(l.unitPrice)}</span></span><b>${fmt(l.amount)}</b></li>`).join('')}</ul>
+    <div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px">
+      ${+d.discount ? `<p class="row spread" style="margin:4px 0"><span>Discount</span><span>-${fmt(d.discount)}</span></p>` : ''}
+      <p class="row spread" style="margin:4px 0;font-size:18px"><b>Total</b><b>${fmt(s.total)}</b></p>
+      ${q ? '' : `${P.map(t => `<p class="row spread" style="margin:4px 0"><span>Paid ${esc(t.date)} · ${esc((acc(t.accountId) || {}).name || '')}</span><span class="row" style="gap:4px">-${fmt(t.amount)}<button class="iconbtn" aria-label="Delete payment of ${fmt(t.amount)}" data-act="delpay" data-id="${t.id}">✕</button></span></p>`).join('')}
+      <p class="row spread" style="margin:4px 0;font-size:18px"><b>Balance due</b><b class="${s.shown === 'overdue' ? 'neg' : ''}">${fmt(s.balance)}</b></p>`}</div>
+    <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:14px">
+      ${!q && s.balance > 0 && st !== 'draft' && st !== 'void' ? `<button class="btn primary" data-act="pay" data-id="${id}">Record payment</button>` : ''}
+      ${!q && st === 'draft' ? `<button class="btn primary" data-act="issue" data-id="${id}">Issue invoice</button>` : ''}
+      ${q && st !== 'converted' ? `<button class="btn primary" data-act="convert" data-id="${id}">Make invoice</button>` : ''}
+      ${q && d.convertedInvoiceId ? `<button class="btn" data-act="doc" data-id="${d.convertedInvoiceId}">Open invoice</button>` : ''}
+      <button class="btn" data-act="pdf" data-id="${id}">PDF</button>
+      ${st !== 'draft' && st !== 'void' ? `<button class="btn" data-act="wa" data-id="${id}">WhatsApp</button>` : ''}
+      ${st !== 'void' && st !== 'converted' ? `<button class="btn" data-act="editdoc" data-id="${id}">Edit</button>` : ''}
+      ${!q && owner && st !== 'draft' && st !== 'void' && !P.length ? `<button class="btn danger" data-act="voiddoc" data-id="${id}">Void</button>` : ''}
+      <span class="grow"></span><button class="btn" data-act="close">Close</button></div>`);
+}
+
+/* --- payments --- */
+function payForm(id) {
+  const A = accounts(); if (!A.length) { toast('Add an account first'); return accountForm(); }
+  const d = S.rows.Invoices.get(id), s = inv(d);
+  openDlg(`<form id="payform"><h3 id="dlgtitle">Payment for ${esc(docNo(d))}</h3><p class="muted">${esc(customer(d.customerId).name)} · balance ${fmt(s.balance)}</p>
+    <label for="p-amt">Amount (RM)</label><input id="p-amt" class="amount" name="amount" inputmode="decimal" required value="${toCents(s.balance) / 100}">
+    <label for="p-date">Date received</label><input id="p-date" type="date" name="date" required value="${todayMY()}">
+    <label for="p-acc">Into account</label><select id="p-acc" name="accountId">${opt(A.filter(isCash).length ? A.filter(isCash) : A)}</select>
+    <label for="p-note">Note</label><input id="p-note" name="note" placeholder="e.g. DuitNow ref">
+    <input type="hidden" name="invoiceId" value="${id}">
+    <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save payment</button></div></form>`);
+}
+function pickInvoice() {
+  const open = invoices().map(i => Object.assign({}, i, { s: inv(i) })).filter(i => ['sent', 'partPaid', 'overdue'].includes(i.s.shown));
+  openDlg(`<h3 id="dlgtitle">Receive payment for…</h3>${open.length ? `<ul class="list">${open.map(i => `<li><button class="item" data-act="pay" data-id="${i.id}"><span class="grow"><b>${esc(docNo(i))}</b> · ${esc(customer(i.customerId).name)}</span>${money(i.s.balance)}</button></li>`).join('')}</ul>` : '<p class="empty">No unpaid invoices.</p>'}<button class="btn" style="width:100%;margin-top:14px" data-act="close">Cancel</button>`);
+}
+async function savePay(form) {
+  const d = Object.fromEntries(new FormData(form)), amount = num(d.amount), i = S.rows.Invoices.get(d.invoiceId);
+  if (!(amount > 0)) return toast('Enter an amount above 0');
+  if (toCents(amount) > toCents(inv(i).balance) && !confirm('That is more than the balance due. Save anyway?')) return;
+  await save('Transactions', { kind: 'income', date: d.date, amount: fromCents(toCents(amount)), accountId: d.accountId, categoryId: salesCat(), partyId: i.customerId, invoiceId: i.id, shop: customer(i.customerId).name, note: (d.note.trim() || 'Payment ' + docNo(i)) });
+  dlg.close(); toast('Payment saved'); docView(i.id);
+}
+
+/* --- quotation → invoice --- */
+async function convertQuote(id) {
+  const qd = S.rows.Quotes.get(id), c = customer(qd.customerId), today = todayMY();
+  const r = await save('Invoices', { customerId: qd.customerId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: qd.discount, docStatus: 'sent' }, true);
+  for (const l of linesOf(id)) await save('InvoiceLines', { invoiceId: r.id, itemId: l.itemId, description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: l.amount }, true);
+  const s = docState(r, linesOf(r.id), []);
+  await save('Invoices', Object.assign({}, S.rows.Invoices.get(r.id), { subtotal: s.subtotal, total: s.total }), true);
+  await save('Quotes', Object.assign({}, qd, { docStatus: 'converted', convertedInvoiceId: r.id }));
+  toast('Invoice made'); docView(r.id);
+}
+
+/* --- PDF and WhatsApp (need internet) --- */
+async function docPdf(id, share) {
+  if (pending(id) || linesOf(id).some(l => pending(l.id))) { await sync(); if (pending(id)) throw new Error('Could not sync yet — try again when online'); }
+  const token = await freshToken(); if (!token) throw new Error('Sign in again first');
+  return api({ action: 'pdf', token, device: device(), id, share: !!share });
+}
+async function openPdf(id) {
+  const w = window.open('', '_blank');   // opened now, while the tap still counts, or phones block it
+  try { const r = await docPdf(id); if (w) w.location = r.url; else location.href = r.url; render(); }
+  catch (e) { if (w) w.close(); toast(e.message); }
+}
+async function sendWa(id) {
+  const q = S.rows.Quotes.has(id), d = (q ? S.rows.Quotes : S.rows.Invoices).get(id), c = customer(d.customerId), s = q ? docState(d, linesOf(id), []) : inv(d);
+  const phone = String(c.phone || '').replace(/\D/g, '').replace(/^0/, '60');   // local 01x… numbers become 601x…
+  if (!phone) return toast('Add the customer\'s phone number first');
+  const w = window.open('', '_blank');
+  try {
+    const r = await docPdf(id, true), biz = S.settings.businessName || '';
+    const msg = q ? `Hi ${c.name}, here is our quotation ${d.number} for ${fmt(s.total)}, valid until ${d.validUntil}.\n${r.url}\n\nThank you,\n${biz}`
+      : `Hi ${c.name}, here is invoice ${d.number} for ${fmt(s.balance)}, due ${d.dueDate}.\n${r.url}${S.settings.bankDetails ? '\n\nPayment details:\n' + S.settings.bankDetails : ''}\n\nThank you,\n${biz}`;
+    const url = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(msg);
+    if (w) w.location = url; else location.href = url;
+  } catch (e) { if (w) w.close(); toast(e.message); }
+}
+
+/* --- customers, items, business profile --- */
+function custForm(id) {
+  const c = id ? S.rows.Customers.get(id) : { terms: S.settings.defaultTerms || 14 };
+  openDlg(`<form id="custform"><h3 id="dlgtitle">${id ? 'Edit customer' : 'New customer'}</h3>
+    <label for="c-n">Name</label><input id="c-n" name="name" required value="${esc(c.name || '')}">
+    <label for="c-p">WhatsApp / phone</label><input id="c-p" name="phone" type="tel" inputmode="tel" placeholder="60123456789" value="${esc(c.phone || '')}">
+    <label for="c-e">Email</label><input id="c-e" name="email" type="email" value="${esc(c.email || '')}">
+    <label for="c-a">Address</label><textarea id="c-a" name="address" rows="3">${esc(c.address || '')}</textarea>
+    <label for="c-t">Payment terms (days)</label><input id="c-t" name="terms" type="number" min="0" value="${esc(c.terms)}">
+    <label for="c-tin">TIN (for e-Invoice, optional)</label><input id="c-tin" name="tin" value="${esc(c.tin || '')}">
+    <label for="c-reg">SSM / IC no. (optional)</label><input id="c-reg" name="regNo" value="${esc(c.regNo || '')}">
+    <input type="hidden" name="id" value="${esc(id || '')}">
+    <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delcust">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
+}
+function itemForm(id) {
+  const x = id ? S.rows.Items.get(id) : { kind: 'service', active: 'true' };
+  openDlg(`<form id="itemform"><h3 id="dlgtitle">${id ? 'Edit item' : 'New item'}</h3>
+    <label for="i-n">Name</label><input id="i-n" name="name" required value="${esc(x.name || '')}">
+    <label for="i-p">Unit price (RM)</label><input id="i-p" name="unitPrice" inputmode="decimal" value="${x.unitPrice != null ? toCents(x.unitPrice) / 100 : ''}">
+    <label for="i-k">Kind</label><select id="i-k" name="kind"><option value="service" ${x.kind !== 'product' ? 'selected' : ''}>Service</option><option value="product" ${x.kind === 'product' ? 'selected' : ''}>Product</option></select>
+    <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="active" style="width:22px;min-height:22px" ${x.active !== 'false' ? 'checked' : ''}> Show in invoice lines</label>
+    <input type="hidden" name="id" value="${esc(id || '')}">
+    <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delitem">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
+}
+const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['ssmNo', 'SSM registration no.'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
+  ['bankDetails', 'Bank details on invoices'], ['invoicePrefix', 'Invoice prefix'], ['quotePrefix', 'Quotation prefix'], ['defaultTerms', 'Default payment terms (days)'], ['invoiceNote', 'Note at the bottom of invoices'],
+  ['fyEnd', 'Financial year end (MM-DD)'], ['tin', 'TIN (e-Invoice)'], ['msic', 'MSIC code (e-Invoice)'], ['sstNo', 'SST registration no.']];
+const BTYPES = { sole: 'Sole proprietor', partnership: 'Partnership', sdnbhd: 'Sdn Bhd' };
+function profileForm() {
+  const v = S.settings, ro = S.me && S.me.role !== 'owner';
+  const field = ([k, l]) => k === 'businessType' ? `<label for="s-${k}">${l}</label><select id="s-${k}" name="${k}" ${ro ? 'disabled' : ''}>${Object.entries(BTYPES).map(([a, b]) => `<option value="${a}" ${v[k] === a ? 'selected' : ''}>${b}</option>`).join('')}</select>`
+    : /address|bankDetails|invoiceNote/.test(k) ? `<label for="s-${k}">${l}</label><textarea id="s-${k}" name="${k}" rows="3" ${ro ? 'readonly' : ''}>${esc(v[k] || '')}</textarea>`
+    : `<label for="s-${k}">${l}</label><input id="s-${k}" name="${k}" value="${esc(v[k] || '')}" ${ro ? 'readonly' : ''}>`;
+  openDlg(`<form id="profform"><h3 id="dlgtitle">Business profile</h3>${ro ? '<p class="muted">Only the owner can change these.</p>' : '<p class="muted">Shown on invoices and quotations. Needs internet to save.</p>'}
+    ${PROFILE.map(field).join('')}
+    <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="close">${ro ? 'Close' : 'Cancel'}</button>${ro ? '' : '<button class="btn primary">Save</button>'}</div></form>`);
+}
+async function saveProfile(form) {
+  // shortcut: profile saves straight to the server (owner only, online); fine for rare edits, queue it if that ever hurts
+  const token = await freshToken(); if (!token) return toast('Sign in again first');
+  try { const r = await api({ action: 'settings', token, device: device(), values: Object.fromEntries(new FormData(form)) }); S.settings = r.settings; await meta('settings', S.settings); dlg.close(); toast('Saved'); render(); }
+  catch (e) { toast(e.message); }
+}
+
+const ACT = {
+  stab: id => { S.salesTab = id; render(); }, sfilter: id => { S.salesFilter = id; render(); },
+  newinv: () => docForm('Invoices'), newquote: () => docForm('Quotes'), doc: id => docView(id),
+  editdoc: id => docForm(S.rows.Quotes.has(id) ? 'Quotes' : 'Invoices', id),
+  issue: async id => { await save('Invoices', Object.assign({}, S.rows.Invoices.get(id), { docStatus: 'sent' })); docView(id); },
+  voiddoc: async id => { if (!confirm('Void this invoice? It stays in the list with its number, at RM 0 owed.')) return; await save('Invoices', Object.assign({}, S.rows.Invoices.get(id), { docStatus: 'void' })); docView(id); },
+  deldoc: (_, b) => { const f = b.closest('form').elements; softDelete(f.table.value, f.id.value, f.table.value === 'Quotes' ? 'quotation' : 'draft invoice'); },
+  pay: id => payForm(id), receive: () => pickInvoice(),
+  delpay: async id => { const t = S.rows.Transactions.get(id); if (!confirm('Delete this payment of ' + fmt(t.amount) + '?')) return; await save('Transactions', Object.assign({}, t, { deletedAt: new Date().toISOString() })); docView(t.invoiceId); },
+  convert: id => convertQuote(id), pdf: id => openPdf(id), wa: id => sendWa(id),
+  cust: id => custForm(id), item: id => itemForm(id), profile: () => profileForm(),
+  delcust: (_, b) => softDelete('Customers', b.closest('form').elements.id.value, 'customer'),
+  delitem: (_, b) => softDelete('Items', b.closest('form').elements.id.value, 'item'),
+  addline: () => { $('#lines').insertAdjacentHTML('beforeend', lineRow({})); $('#lines').lastElementChild.querySelector('input[name=desc]').focus(); docTotal(); },
+  rmline: (_, b) => { if ($('#lines').children.length > 1) b.closest('.line').remove(); docTotal(); },
+};
+
 /* ================= events ================= */
 document.addEventListener('click', e => {
   const b = e.target.closest('[data-act],[data-go],[data-edit],[data-acct],[data-cat],[data-month],[data-theme]'); if (!b) return;
   const a = b.dataset.act, form = b.closest('form'), id = form && form.elements.id && form.elements.id.value;
+  if (ACT[a]) return ACT[a](b.dataset.id, b);
   if (b.dataset.go) location.hash = b.dataset.go;
   else if (b.dataset.edit) expenseForm(b.dataset.edit);
   else if (b.dataset.acct) accountForm(b.dataset.acct);
@@ -524,9 +795,20 @@ document.addEventListener('change', async e => {
   try { pendingFile = await compress(e.target.files[0]); $('#preview').innerHTML = pendingFile.url ? `<img class="thumb" src="${pendingFile.url}" alt="Receipt preview">` : '<p>PDF attached ✓</p>'; }
   catch (x) { toast(x.message); }
 });
+document.addEventListener('input', e => {
+  if (!e.target.closest('#docform')) return;
+  if (e.target.name === 'desc') { const it = alive('Items').find(x => x.name === e.target.value), p = e.target.closest('.line').querySelector('[name=price]'); if (it && !p.value) p.value = toCents(it.unitPrice) / 100; }
+  if (e.target.name === 'customerId' || e.target.name === 'issueDate') { const c = S.rows.Customers.get($('#d-cust').value), due = $('#docform [name=dueDate]'); if (c && due) due.value = addDays($('#d-iss').value, +c.terms || +(S.settings.defaultTerms || 14)); }
+  docTotal();
+});
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, d = Object.fromEntries(new FormData(f)), which = f.getAttribute('id');   // f.id would be the hidden <input name=id>
   if (which === 'txform') return saveExpense(f);
+  if (which === 'docform') return saveDoc(f, (e.submitter && e.submitter.value) || 'sent');
+  if (which === 'payform') return savePay(f);
+  if (which === 'profform') return saveProfile(f);
+  if (which === 'custform') { if (d.terms !== '' && !(+d.terms >= 0)) return toast('Terms must be 0 or more days'); await save('Customers', Object.assign({}, d.id ? S.rows.Customers.get(d.id) : {}, { name: d.name.trim(), phone: d.phone.replace(/[^\d+]/g, ''), email: d.email.trim(), address: d.address.trim(), terms: +d.terms || 0, tin: d.tin.trim(), regNo: d.regNo.trim() })); }
+  if (which === 'itemform') { const p = num(d.unitPrice); if (!(p >= 0)) return toast('Price must be a number'); await save('Items', Object.assign({}, d.id ? S.rows.Items.get(d.id) : {}, { name: d.name.trim(), unitPrice: fromCents(toCents(p)), kind: d.kind, active: d.active ? 'true' : 'false' })); }
   if (which === 'accform') { const ob = Number(String(d.openingBalance).replace(',', '.')); if (!isFinite(ob)) return toast('Opening balance must be a number'); await save('Accounts', Object.assign({}, d.id ? S.rows.Accounts.get(d.id) : {}, { name: d.name.trim(), type: d.type, openingBalance: fromCents(toCents(ob)), order: +d.order || 0 })); }
   if (which === 'catform') await save('Categories', Object.assign({}, d.id ? S.rows.Categories.get(d.id) : {}, { name: d.name.trim(), kind: d.kind, group: d.group }));
   dlg.close(); toast('Saved');
