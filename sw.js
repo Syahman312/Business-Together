@@ -1,5 +1,5 @@
 // Offline support, same pattern as Ledger: newest copy from GitHub first, saved copy if the network is slow or gone.
-const C = 'biz-v3';
+const C = 'biz-v4';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const WAIT = 3000;
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });

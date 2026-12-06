@@ -683,23 +683,32 @@ async function docPdf(id, share) {
   const token = await freshToken(); if (!token) throw new Error('Sign in again first');
   return api({ action: 'pdf', token, device: device(), id, share: !!share });
 }
+// Phones block a new tab that is not opened straight from a tap, so the app makes the PDF first,
+// then shows a real link for the person to tap. Errors stay on screen.
+function busy(msg) { openDlg(`<h3 id="dlgtitle">${esc(msg)}</h3><p class="muted">This needs internet and takes a few seconds.</p>`); }
+function failDlg(id, e) { openDlg(`<h3 id="dlgtitle">Could not do that</h3><p class="neg" role="alert">${esc(e.message || e)}</p><div class="row" style="gap:8px;margin-top:14px"><span class="grow"></span><button class="btn" data-act="doc" data-id="${id}">Back</button></div>`); }
 async function openPdf(id) {
-  const w = window.open('', '_blank');   // opened now, while the tap still counts, or phones block it
-  try { const r = await docPdf(id); if (w) w.location = r.url; else location.href = r.url; render(); }
-  catch (e) { if (w) w.close(); toast(e.message); }
+  busy('Making the PDF…');
+  try {
+    const r = await docPdf(id);
+    openDlg(`<h3 id="dlgtitle">PDF ready</h3><p class="muted">Saved in Drive › Business › Invoices.</p>
+      <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap"><a class="btn primary" style="text-decoration:none;display:inline-flex;align-items:center" href="${esc(r.url)}" target="_blank" rel="noopener">Open PDF</a><span class="grow"></span><button class="btn" data-act="doc" data-id="${id}">Back</button></div>`);
+  } catch (e) { failDlg(id, e); }
 }
 async function sendWa(id) {
   const q = S.rows.Quotes.has(id), d = (q ? S.rows.Quotes : S.rows.Invoices).get(id), c = customer(d.customerId), s = q ? docState(d, linesOf(id), []) : inv(d);
   const phone = String(c.phone || '').replace(/\D/g, '').replace(/^0/, '60');   // local 01x… numbers become 601x…
   if (!phone) return toast('Add the customer\'s phone number first');
-  const w = window.open('', '_blank');
+  busy('Preparing the message…');
   try {
     const r = await docPdf(id, true), biz = S.settings.businessName || '';
     const msg = q ? `Hi ${c.name}, here is our quotation ${d.number} for ${fmt(s.total)}, valid until ${d.validUntil}.\n${r.url}\n\nThank you,\n${biz}`
       : `Hi ${c.name}, here is invoice ${d.number} for ${fmt(s.balance)}, due ${d.dueDate}.\n${r.url}${S.settings.bankDetails ? '\n\nPayment details:\n' + S.settings.bankDetails : ''}\n\nThank you,\n${biz}`;
-    const url = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(msg);
-    if (w) w.location = url; else location.href = url;
-  } catch (e) { if (w) w.close(); toast(e.message); }
+    S.waMsg = msg;
+    openDlg(`<h3 id="dlgtitle">Send to ${esc(c.name)}</h3><p class="muted">+${esc(phone)}</p><pre style="white-space:pre-wrap;font:inherit;background:var(--card2);padding:12px;border-radius:14px">${esc(msg)}</pre>
+      <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap"><a class="btn primary" style="text-decoration:none;display:inline-flex;align-items:center" href="https://wa.me/${phone}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Open WhatsApp</a>
+      <button class="btn" data-act="copywa">Copy message</button><span class="grow"></span><button class="btn" data-act="doc" data-id="${id}">Back</button></div>`);
+  } catch (e) { failDlg(id, e); }
 }
 
 /* --- customers, items, business profile --- */
@@ -756,6 +765,7 @@ const ACT = {
   pay: id => payForm(id), receive: () => pickInvoice(),
   delpay: async id => { const t = S.rows.Transactions.get(id); if (!confirm('Delete this payment of ' + fmt(t.amount) + '?')) return; await save('Transactions', Object.assign({}, t, { deletedAt: new Date().toISOString() })); docView(t.invoiceId); },
   convert: id => convertQuote(id), pdf: id => openPdf(id), wa: id => sendWa(id),
+  copywa: () => navigator.clipboard.writeText(S.waMsg || '').then(() => toast('Copied'), () => toast('Could not copy')),
   cust: id => custForm(id), item: id => itemForm(id), profile: () => profileForm(),
   delcust: (_, b) => softDelete('Customers', b.closest('form').elements.id.value, 'customer'),
   delitem: (_, b) => softDelete('Items', b.closest('form').elements.id.value, 'item'),
