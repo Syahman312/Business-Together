@@ -5,11 +5,13 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
 assert.strictEqual(A.addMonths('2026-01', -1), '2025-12');
+assert.deepStrictEqual([A.niceMax(0), A.niceMax(730), A.niceMax(1800), A.niceMax(2100), A.niceMax(4100), A.niceMax(6000)], [0, 1000, 2000, 2500, 5000, 10000], 'chart scale');
+assert.deepStrictEqual([A.kfmt(0), A.kfmt(99900), A.kfmt(-1250000), A.kfmt(250000000)], ['0', '999', '-12.5k', '2.5M'], 'chart labels');
 const T = [
   { kind: 'income', amount: 1000, accountId: 'b', date: '2026-12-01' },
   { kind: 'expense', amount: 380.1, accountId: 'b', date: '2026-12-04', categoryId: 'stock' },

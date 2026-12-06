@@ -17,9 +17,9 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#0B0C0B;--card:#17191A;--card2:#222524;--line:#2C2F2E;--text:#F4F5F2;--muted:#A3A7A1;--lime:#C8F53B;--on-lime:#0B0C0B;--lav:#B9B4FF;--amber:#FFD36B;--coral:#FF9C80;--pos:#C8F53B;--neg:#FF9C80;color-scheme:dark}
-:root[data-theme=light]{--bg:#F4F5F2;--card:#FFFFFF;--card2:#ECEEEA;--line:#DADDD7;--text:#0B0C0B;--muted:#585C56;--pos:#3B6300;--neg:#B33A1B;color-scheme:light}
-@media (prefers-color-scheme:light){:root[data-theme=system]{--bg:#F4F5F2;--card:#FFFFFF;--card2:#ECEEEA;--line:#DADDD7;--text:#0B0C0B;--muted:#585C56;--pos:#3B6300;--neg:#B33A1B;color-scheme:light}}
+:root{--bg:#0B0C0B;--card:#17191A;--card2:#222524;--line:#2C2F2E;--text:#F4F5F2;--muted:#A3A7A1;--lime:#C8F53B;--on-lime:#0B0C0B;--lav:#B9B4FF;--amber:#FFD36B;--coral:#FF9C80;--pos:#C8F53B;--neg:#FF9C80;--s1:#7FA316;--s2:#8F86F0;color-scheme:dark}
+:root[data-theme=light]{--bg:#F4F5F2;--card:#FFFFFF;--card2:#ECEEEA;--line:#DADDD7;--text:#0B0C0B;--muted:#585C56;--pos:#3B6300;--neg:#B33A1B;--s1:#4F8200;--s2:#6a4ce2;color-scheme:light}
+@media (prefers-color-scheme:light){:root[data-theme=system]{--bg:#F4F5F2;--card:#FFFFFF;--card2:#ECEEEA;--line:#DADDD7;--text:#0B0C0B;--muted:#585C56;--pos:#3B6300;--neg:#B33A1B;--s1:#4F8200;--s2:#6a4ce2;color-scheme:light}}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--text);font:500 15px/1.45 Manrope,system-ui,sans-serif;-webkit-text-size-adjust:100%}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -103,6 +103,38 @@ input,select,textarea{width:100%;min-height:46px;border-radius:14px;border:1px s
 .thumb{max-width:100%;max-height:220px;border-radius:14px;display:block;margin-top:8px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));background:var(--text);color:var(--bg);padding:10px 16px;border-radius:999px;font-weight:700;z-index:20;max-width:90vw}
 @media print{header,.tabbar,.noprint,.toast,dialog{display:none!important}body,html{background:#fff;color:#000}main{padding:0}.card{background:#fff;break-inside:avoid;padding:8px 0;margin:0 0 10px}.muted{color:#444}}
+/* charts */
+.chart{position:relative;margin:4px 0 2px;touch-action:pan-y}
+.chart svg{display:block;overflow:visible}
+.chart .grid{stroke:var(--line);stroke-width:1}.chart .grid.zero{stroke:var(--muted)}
+.chart .ax{fill:var(--muted);font-size:11px;font-weight:600}
+.chart .ln{fill:none;stroke:var(--text);stroke-width:2;stroke-linejoin:round}
+.chart .dot{fill:var(--text);stroke:var(--card);stroke-width:2}
+.chart .area{fill:var(--s1);opacity:.14}
+.chart .hit{fill:var(--text);opacity:0;outline:none}.chart .hit.on,.chart .hit:focus-visible{opacity:.07}
+.anim .chart .rise{animation:rise .5s cubic-bezier(.2,.8,.2,1)}
+@keyframes rise{from{transform:scaleY(0)}}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--muted);font-weight:700;margin:2px 0 4px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}.legend i.ln{height:3px;width:14px;vertical-align:3px}
+.hbars{list-style:none;margin:0;padding:0}
+.hbars li{margin:2px 0}
+.hrow{all:unset;box-sizing:border-box;display:block;width:100%;padding:7px 6px;border-radius:12px;cursor:default;font-size:14px}
+button.hrow{cursor:pointer}button.hrow:hover,button.hrow:focus-visible{background:var(--card2)}
+.hrow .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hrow .sub{display:block;font-size:12px}
+.hb{position:relative;display:flex;gap:2px;height:10px;margin-top:5px;border-radius:999px;background:var(--card2)}
+.hb i{display:block;height:100%;border-radius:999px}
+.hb.stack i{border-radius:3px}.hb.stack i:first-child{border-radius:999px 3px 3px 999px}.hb.stack i:last-child{border-radius:3px 999px 999px 3px}.hb.stack i:only-child{border-radius:999px}
+.hb.stack i.on{outline:2px solid var(--text)}
+.hb u{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--text);border-radius:2px}
+.tip{position:fixed;z-index:30;display:none;pointer-events:none;background:var(--text);color:var(--bg);padding:8px 11px;border-radius:12px;font-size:13px;font-weight:700;line-height:1.35;max-width:240px;box-shadow:0 6px 20px #0005;font-variant-numeric:tabular-nums}
+.chips[role=tablist]{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-left:-16px;margin-right:-16px;padding:0 16px 2px;scroll-snap-type:x proximity}
+.chips[role=tablist]::-webkit-scrollbar{display:none}
+.chips[role=tablist] .btn{scroll-snap-align:start;flex:none}
+@media (min-width:768px){.chips[role=tablist]{flex-wrap:wrap;margin:0 0 12px;padding:0}}
+#view.anim{animation:fadein .18s ease-out}
+@keyframes fadein{from{opacity:.4}}
+@media (prefers-reduced-motion:reduce){.anim .chart .rise,#view.anim{animation:none}}
+@media print{.chart .hit,.tip{display:none}}
 #signin{min-height:100vh;display:grid;place-items:center;padding:24px;text-align:center}
 #signin .logo{width:84px;height:84px;border-radius:24px;margin:0 auto 16px;display:block}
 </style>
@@ -403,6 +435,9 @@ function matchBank(lines, txs, accId) {
   return lines.map(l => { const c = txs.filter(t => live(t) && !used.has(t.id) && effect(t, accId) === l.amt && Math.abs(daysBetween(t.date, l.date)) <= 3).sort((a, b) => Math.abs(daysBetween(a.date, l.date)) - Math.abs(daysBetween(b.date, l.date)))[0];
     if (c) used.add(c.id); return Object.assign({}, l, { match: c ? c.id : '' }); });
 }
+// chart axis: top of the scale rounded up to 1, 2, 2.5 or 5 × 10ⁿ; short labels in RM (cents in)
+function niceMax(v) { if (v <= 0) return 0; const p = 10 ** Math.floor(Math.log10(v)), f = v / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; }
+const kfmt = c => { const v = Math.abs(c) / 100, s = c < 0 ? '-' : ''; return s + (v >= 1e6 ? +(v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? +(v / 1e3).toFixed(1) + 'k' : Math.round(v)); };
 </script>
 
 <script>
@@ -596,10 +631,84 @@ function render() {
   $('#title').textContent = v === 'home' ? (innerWidth >= 768 ? 'Dashboard' : 'Home') : VIEWS[v];
   document.querySelectorAll('.tabbar a, .topnav a').forEach(a => a.getAttribute('href') === '#' + v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   $('#avatars').innerHTML = S.members.map(m => av(m.email)).join('');
+  CH = []; hideTip();
+  const vk = [v, S.salesTab, S.expTab, S.repTab].join('/'); $('#view').classList.toggle('anim', vk !== S.vk); S.vk = vk;   // animate only when the screen changes, not on each sync
   $('#view').innerHTML = ({ home: viewHome, sales: viewSales, expenses: viewExpensesTabs, reports: viewReports, settings: viewSettings, alerts: viewAlerts, log: viewLog, close: viewClose, bank: viewBank })[v]();
+  drawCharts();
   paintPill();
 }
 const soon = (t, msg) => `<div class="card empty"><h3>${t}</h3><p>${msg}</p></div>`;
+
+/* ================= charts: plain SVG drawn after render at the real width; one tooltip for touch, mouse and keyboard ================= */
+let CH = [];
+const mon = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'short' });
+const attr = s => esc(s).replace(/"/g, '&quot;');
+// spec: { kind:'bars'|'line', label, h, ... } → a box the chart is drawn into after render
+function chart(spec) { CH.push(spec); return `<div class="chart" data-ch="${CH.length - 1}" style="height:${spec.h || 180}px" role="group" aria-label="${attr(spec.label)}"></div>`; }
+const legend = items => `<div class="legend">${items.map(([n, c, line]) => `<span><i class="${line ? 'ln' : ''}" style="background:var(--${c})"></i>${esc(n)}</span>`).join('')}</div>`;
+// a bar whose data end is rounded and whose base sits flat on the zero line
+function barPath(x, w, y0, y1) { const h = Math.abs(y1 - y0), r = Math.min(4, w / 2, h), up = y1 < y0;
+  if (h < 0.5) return ''; const t = y1, b = y0;
+  return up ? `M${x},${b}V${t + r}Q${x},${t} ${x + r},${t}H${x + w - r}Q${x + w},${t} ${x + w},${t + r}V${b}Z` : `M${x},${b}V${t - r}Q${x},${t} ${x + r},${t}H${x + w - r}Q${x + w},${t} ${x + w},${t - r}V${b}Z`; }
+function drawBars(s, W, H) {
+  const n = s.labels.length, L = 40, B = 22, T = 8, pw = W - L - 4, ph = H - B - T, all = s.bars.flatMap(b => b.v).concat(s.line ? s.line.v : []);
+  const hi = niceMax(Math.max(0, ...all)), lo = -niceMax(-Math.min(0, ...all)), span = hi - lo || 1, y = v => T + (hi - v) / span * ph, gw = pw / n;
+  const nb = s.bars.length, bw = Math.max(3, Math.min(26, (gw * 0.72 - (nb - 1) * 2) / nb)), gx = i => L + i * gw + (gw - nb * bw - (nb - 1) * 2) / 2;
+  const ticks = lo < 0 ? [lo, 0, hi] : [0, hi / 2, hi], every = Math.ceil(n / Math.max(1, Math.floor(pw / 40)));
+  let g = ticks.map(t => `<line class="grid${t === 0 ? ' zero' : ''}" x1="${L}" x2="${W - 4}" y1="${y(t)}" y2="${y(t)}"/><text class="ax" x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${kfmt(t)}</text>`).join('');
+  g += s.labels.map((l, i) => i % every ? '' : `<text class="ax" x="${L + i * gw + gw / 2}" y="${H - 6}" text-anchor="middle">${esc(l)}</text>`).join('');
+  g += `<g class="rise" style="transform-origin:0 ${y(0)}px">${s.bars.map((b, k) => b.v.map((v, i) => `<path fill="var(--${b.c})" d="${barPath(gx(i) + k * (bw + 2), bw, y(0), y(v))}"/>`).join('')).join('')}</g>`;
+  if (s.line) { const pts = s.line.v.map((v, i) => [L + i * gw + gw / 2, y(v)]);
+    g += `<polyline class="ln" points="${pts.map(p => p.join(',')).join(' ')}"/>${pts.map(([a, b]) => `<circle class="dot" cx="${a}" cy="${b}" r="4"/>`).join('')}`; }
+  g += s.labels.map((l, i) => hit(s, i, L + i * gw, T, gw, ph)).join('');
+  return g;
+}
+// cash over time as steps; the zero line is drawn strong when the balance dips below it
+function drawLine(s, W, H) {
+  const n = s.v.length, L = 44, B = 22, T = 10, pw = W - L - 8, ph = H - B - T, hi = niceMax(Math.max(0, ...s.v)), lo = -niceMax(-Math.min(0, ...s.v)), span = hi - lo || 1;
+  const x = i => L + i / Math.max(1, n - 1) * pw, y = v => T + (hi - v) / span * ph, low = s.v.indexOf(Math.min(...s.v));
+  let g = (lo < 0 ? [lo, 0, hi] : [0, hi / 2, hi]).map(t => `<line class="grid${t === 0 ? ' zero' : ''}" x1="${L}" x2="${W - 8}" y1="${y(t)}" y2="${y(t)}"/><text class="ax" x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${kfmt(t)}</text>`).join('');
+  g += s.ticks.map(([i, l]) => `<text class="ax" x="${x(i)}" y="${H - 6}" text-anchor="${i ? i === n - 1 ? 'end' : 'middle' : 'start'}">${esc(l)}</text>`).join('');
+  const d = s.v.map((v, i) => (i ? `H${x(i)}V${y(v)}` : `M${x(0)},${y(v)}`)).join('');
+  g += `<path class="area" d="${d}V${y(Math.max(lo, 0))}H${x(0)}Z"/><path class="ln" style="stroke:var(--s1)" d="${d}"/>`;
+  g += `<circle class="dot" style="fill:var(--${s.v[low] < 0 ? 'neg' : 's1'})" cx="${x(low)}" cy="${y(s.v[low])}" r="5"/>`;
+  g += s.v.map((_, i) => hit(s, i, i ? (x(i - 1) + x(i)) / 2 : L, T, pw / Math.max(1, n - 1), ph)).join('');
+  return g;
+}
+// hit areas are the full column, wider than the mark, so a finger finds them
+const hit = (s, i, x, y, w, h) => { const t = s.tip(i), go = s.act && s.ids[i] != null;
+  return `<rect class="hit" x="${x}" y="${y}" width="${w}" height="${h}" data-tip="${attr(t)}${go ? '&#10;' + attr(s.go || 'Tap to open') : ''}" tabindex="0" ${go ? `role="button" data-act="${s.act}" data-id="${attr(s.ids[i])}"` : 'role="img"'} aria-label="${attr(t.replace(/\n/g, ', '))}"/>`; };
+function drawCharts() {
+  document.querySelectorAll('.chart[data-ch]').forEach(el => { const s = CH[+el.dataset.ch], W = el.clientWidth, H = el.clientHeight; if (!s || !W) return;
+    el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${(s.kind === 'line' ? drawLine : drawBars)(s, W, H)}</svg>`; });
+}
+// horizontal bars as plain HTML: names stay crisp and wrap; each row can open something
+const hbars = (rows, opt = {}) => { const max = Math.max(1, ...rows.map(r => Math.max(r.v, r.of || 0)));
+  return `<ul class="hbars">${rows.map(r => { const pct = r.v / max * 100, inner = `<span class="row spread"><span class="grow nm">${esc(r.label)}</span><b>${fmt(fromCents(r.v))}</b>${r.of ? `<span class="muted"> / ${kfmt(r.of)}</span>` : ''}</span>
+    <span class="hb"><i style="width:${pct.toFixed(1)}%;background:var(--${r.c || 's1'})"></i>${r.of ? `<u style="left:${(r.of / max * 100).toFixed(1)}%" title="Budget"></u>` : ''}</span>${r.sub ? `<span class="muted sub">${esc(r.sub)}</span>` : ''}`;
+    return `<li>${opt.act ? `<button class="hrow" data-act="${opt.act}" data-id="${attr(r.id)}">${inner}</button>` : `<div class="hrow">${inner}</div>`}</li>`; }).join('')}</ul>`; };
+// one stacked bar per name, a segment per age bucket
+const stackRows = (rows, names, colors) => `<ul class="hbars">${rows.map(r => { const tot = r.v.reduce((a, b) => a + b, 0) || 1;
+  return `<li><div class="hrow"><span class="row spread"><span class="grow nm">${esc(r.label)}</span><b>${fmt(fromCents(tot))}</b></span><span class="hb stack">${r.v.map((v, k) => v ? `<i tabindex="0" style="width:${(v / tot * 100).toFixed(2)}%;background:${colors[k]}" data-tip="${attr(names[k] + '\n' + fmt(fromCents(v)))}" aria-label="${attr(names[k] + ' ' + fmt(fromCents(v)))}"></i>` : '').join('')}</span></div></li>`; }).join('')}</ul>`;
+
+// tooltip: hover with a mouse, tap with a finger (a second tap opens), focus with the keyboard
+const tipEl = document.createElement('div'); tipEl.className = 'tip'; tipEl.setAttribute('role', 'status'); document.body.appendChild(tipEl);
+let tipFor = null, tapPeek = null;
+function showTip(el, px, py) {
+  if (tipFor && tipFor !== el) tipFor.classList.remove('on');
+  tipFor = el; el.classList.add('on'); tipEl.innerHTML = esc(el.dataset.tip).replace(/\n/g, '<br>'); tipEl.style.display = 'block';
+  const r = el.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight, x = px == null ? r.left + r.width / 2 : px, yy = py == null ? r.top : py;
+  tipEl.style.left = Math.max(8, Math.min(innerWidth - w - 8, x - w / 2)) + 'px'; tipEl.style.top = (yy - h - 14 < 8 ? yy + 18 : yy - h - 14) + 'px';
+}
+function hideTip() { if (tipFor) tipFor.classList.remove('on'); tipFor = null; tipEl.style.display = 'none'; }
+document.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse') return; const el = e.target.closest && e.target.closest('[data-tip]'); el ? showTip(el, e.clientX, e.clientY) : tipFor && hideTip(); });
+document.addEventListener('pointerdown', e => { const el = e.target.closest && e.target.closest('[data-tip]');
+  if (!el) return hideTip(); if (e.pointerType !== 'mouse') { tapPeek = tipFor === el ? null : el; showTip(el, e.clientX, e.clientY); } });
+// the first tap on a chart mark only shows its numbers; the second opens it
+document.addEventListener('click', e => { if (tapPeek && e.target.closest('[data-tip]') === tapPeek) { e.stopPropagation(); tapPeek = null; } }, true);
+document.addEventListener('focusin', e => { e.target.matches && e.target.matches('[data-tip]') ? showTip(e.target) : hideTip(); });
+document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('rect[role=button]')) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); } if (e.key === 'Escape') hideTip(); });
+addEventListener('scroll', hideTip, { passive: true });
 
 function viewHome() {
   const A = accounts(), T = txs(), I = invoices(), Bl = bills(), m = monthOf(todayMY()), now = monthTotals(T, m, I, Bl), prev = monthTotals(T, addMonths(m, -1), I, Bl);
@@ -608,16 +717,22 @@ function viewHome() {
   const cash = fromCents(A.filter(isCash).reduce((s, a) => s + toCents(balance(a, T)), 0));
   const diff = (a, b, good) => { const d = fromCents(toCents(a) - toCents(b)); return `<span class="${(d >= 0) === good ? 'pos' : 'neg'}">${d >= 0 ? '+' : ''}${fmt(d)}</span> vs last month`; };
   const latest = T.filter(t => !t.deletedAt).slice().sort((a, b) => String(b.updatedAt).localeCompare(a.updatedAt)).slice(0, 8);
-  const need = alertsData().count;
+  const need = alertsData().count, six = [...Array(6)].map((_, k) => addMonths(m, k - 5)), mt = six.map(x => monthTotals(T, x, I, Bl)), C = x => toCents(x);
+  const where = byCategory(T, m, 'expense', Bl).slice(0, 6).map(c => ({ label: (cat(c.id) || {}).name || 'No category', v: C(c.total), c: 's2', id: c.id || '' }));
+  const trend = chart({ kind: 'bars', label: 'Revenue, expenses and net profit, last 6 months', h: 200, labels: six.map(mon), ids: six.map(x => 'statements|month|' + x + '-01'), act: 'gorep', go: 'Open statements ›',
+    bars: [{ c: 's1', v: mt.map(x => C(x.revenue)) }, { c: 's2', v: mt.map(x => C(x.expenses)) }], line: { v: mt.map(x => C(x.net)) },
+    tip: i => `${new Date(six[i] + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}\nRevenue ${fmt(mt[i].revenue)}\nExpenses ${fmt(mt[i].expenses)}\nNet ${fmt(mt[i].net)}` });
   return `<div class="bento">
   ${need ? `<section class="card span2" style="border:2px solid var(--amber)"><div class="row spread"><span><h2 style="margin:0">Needs you</h2><b>${need} thing${need === 1 ? '' : 's'}</b> <span class="muted" style="font-size:13px">approvals, overdue invoices, bills due, budget</span></span><button class="btn primary" data-act="goalerts">Open</button></div></section>` : ''}
   <section class="card span2"><h2>Cash position</h2><div class="big">${money(cash)}</div>
     <div class="scroller" style="margin-top:14px">${A.map(a => `<div class="acct"><div class="muted" style="font-size:13px;font-weight:700">${esc(a.name)}</div><div class="mid">${money(balance(a, T))}</div><div class="muted" style="font-size:12px">${esc(a.type)}</div></div>`).join('') || `<button class="btn" data-act="acct">+ Add your first account</button>`}</div></section>
+  <section class="card span2"><h2>Last 6 months</h2>${legend([['Revenue', 's1'], ['Expenses', 's2'], ['Net profit', 'text', 1]])}${trend}</section>
   <section class="card"><h2>Revenue · this month</h2><div class="mid">${money(now.revenue)}</div><div class="muted" style="font-size:13px">${diff(now.revenue, prev.revenue, true)}</div></section>
   <section class="card"><h2>Expenses · this month</h2><div class="mid">${money(now.expenses)}</div><div class="muted" style="font-size:13px">${diff(now.expenses, prev.expenses, false)}</div></section>
   <section class="card"><h2>Net profit · this month</h2><div class="mid ${now.net < 0 ? 'neg' : ''}">${money(now.net)}</div><div class="muted" style="font-size:13px">${diff(now.net, prev.net, true)}</div></section>
   <section class="card"><h2>To collect</h2><div class="mid">${money(open.reduce((a, x) => a + x.balance, 0))}</div><div class="muted" style="font-size:13px">${open.length} unpaid · <span class="${late.length ? 'neg' : ''}">${late.length} overdue</span></div><a href="#sales" class="btn" style="display:inline-flex;align-items:center;margin-top:10px;text-decoration:none">Open sales</a></section>
   <section class="card"><h2>To pay</h2><div class="mid">${money(owe.reduce((a, x) => a + x.balance, 0))}</div><div class="muted" style="font-size:13px">${owe.length} unpaid bill${owe.length === 1 ? '' : 's'} · <span class="${owe.some(x => x.shown === 'overdue') ? 'neg' : ''}">${owe.filter(x => x.shown === 'overdue').length} overdue</span></div><button class="btn" style="margin-top:10px" data-act="gobills">Open bills</button></section>
+  <section class="card"><h2>Where money went · this month</h2>${where.length ? hbars(where, { act: 'gocat' }) : '<p class="muted">No expenses this month.</p>'}</section>
   ${goalOf(m) ? goalCard(m) : ''}
   <section class="card"><h2>Budget · this month</h2>${cap ? `<div class="mid">${Math.round(capPct)}%</div><div class="bar" style="margin:6px 0"><i style="width:${Math.min(100, capPct).toFixed(1)}%;background:var(--${budgetTone(capPct)})"></i></div><div class="muted" style="font-size:13px">${fmt(now.expenses)} of ${fmt(cap)}</div>` : '<p class="muted">No budget set.</p>'}<button class="btn" style="margin-top:10px" data-act="gobudget">Open budget</button></section>
   <section class="card span2"><h2>Latest activity</h2>${latest.length ? `<ul class="list">${latest.map(txRow).join('')}</ul>` : '<p class="empty">Nothing yet. Tap + to add an expense.</p>'}</section>
@@ -631,13 +746,17 @@ function txRow(t) {
 }
 
 function viewExpenses() {
-  const m = S.month, T = txs(), tot = monthTotals(T, m, [], bills()), cats = byCategory(T, m, 'expense', bills()), max = Math.max(1, ...cats.map(c => c.total));
-  const list = T.filter(t => t.kind === 'expense' && monthOf(t.date) === m && !t.deletedAt).sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt).localeCompare(a.createdAt));
+  const m = S.month, T = txs(), tot = monthTotals(T, m, [], bills()), cats = byCategory(T, m, 'expense', bills()), f = S.expCat, six = [...Array(6)].map((_, k) => addMonths(m, k - 5));
+  const sp = six.map(x => toCents(monthTotals(T, x, [], bills()).expenses)), bu = six.map(x => toCents(budgetOf('', x))), hasB = bu.some(Boolean);
+  const trend = chart({ kind: 'bars', label: 'Spending, last 6 months', h: 170, labels: six.map(mon), ids: six, act: 'setmonth', go: 'Show this month ›', bars: [{ c: 's2', v: sp }], line: hasB ? { v: bu } : null,
+    tip: i => `${new Date(six[i] + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}\nSpent ${fmt(fromCents(sp[i]))}${bu[i] ? '\nBudget ' + fmt(fromCents(bu[i])) : ''}` });
+  const list = T.filter(t => t.kind === 'expense' && monthOf(t.date) === m && !t.deletedAt && (f == null || (t.categoryId || '') === f)).sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt).localeCompare(a.createdAt));
   return monthNav(m) + `<div class="bento">
   <section class="card"><h2>Spent this month</h2><p class="muted" style="font-size:12px;margin:-4px 0 6px">Includes bills by bill date</p><div class="big">${money(tot.expenses)}</div>
     <div class="row" style="margin-top:14px;gap:8px"><button class="btn primary" data-act="snap">Snap receipt</button><button class="btn" data-act="expense">New expense</button></div></section>
-  <section class="card"><h2>By category</h2>${cats.length ? cats.map(c => `<div style="margin:8px 0"><div class="row spread" style="font-size:13px"><span>${esc((cat(c.id) || {}).name || 'No category')}</span><b>${fmt(c.total)}</b></div><div class="bar"><i style="width:${(c.total / max * 100).toFixed(1)}%"></i></div></div>`).join('') : '<p class="muted">No expenses this month.</p>'}</section>
-  <section class="card span2"><h2>${list.length} expense${list.length === 1 ? '' : 's'}</h2>${list.length ? `<ul class="list">${list.map(txRow).join('')}</ul>` : '<p class="empty">No expenses in this month.</p>'}</section>
+  <section class="card"><h2>By category <span style="font-weight:600">· tap to filter</span></h2>${cats.length ? hbars(cats.map(c => ({ label: (cat(c.id) || {}).name || 'No category', v: toCents(c.total), id: c.id || '', c: f == null || f === (c.id || '') ? 's2' : 'line' })), { act: 'expcat' }) : '<p class="muted">No expenses this month.</p>'}</section>
+  <section class="card span2"><h2>Spending · last 6 months</h2>${hasB ? legend([['Spent', 's2'], ['Budget', 'text', 1]]) : ''}${trend}</section>
+  <section class="card span2"><div class="row spread"><h2>${list.length} expense${list.length === 1 ? '' : 's'}${f != null ? ' · ' + esc((cat(f) || {}).name || 'No category') : ''}</h2>${f != null ? '<button class="btn" data-act="expcat" data-id="*">Show all</button>' : ''}</div>${list.length ? `<ul class="list">${list.map(txRow).join('')}</ul>` : '<p class="empty">No expenses in this month.</p>'}</section>
   </div>`;
 }
 
@@ -656,7 +775,7 @@ function viewSettings() {
   <section class="card"><div class="row spread"><h2>Categories</h2><button class="btn" data-act="cat">+ Add</button></div>${['expense', 'income'].map(k => `<h3 style="font-size:13px;margin:12px 0 0" class="muted">${k === 'expense' ? 'Expenses' : 'Income'}</h3><ul class="list">${C.filter(x => x.kind === k).sort((a, b) => a.name.localeCompare(b.name)).map(x => `<li><button class="item" data-cat="${x.id}"><span class="grow">${esc(x.name)}</span><span class="muted" style="font-size:12px">${esc(GROUPS[x.group] || '')}</span></button></li>`).join('')}</ul>`).join('')}</section>
   <section class="card"><h2>Appearance</h2><div class="chips" role="radiogroup" aria-label="Theme">${['dark', 'light', 'system'].map(x => `<button class="btn ${theme === x ? 'primary' : ''}" role="radio" aria-checked="${theme === x}" data-theme="${x}">${x === 'system' ? 'Follow device' : x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></section>
   <section class="card"><h2>Signed in</h2><p>${esc(S.session.name)}<br><span class="muted">${esc(S.session.email)}${S.me ? ' · ' + S.me.role : ''}</span></p><button class="btn danger" data-act="signout">Sign out</button>
-    <p class="muted" style="font-size:12px;margin-top:14px">Coming next: month-end close, sales goal, tax helper; then the Ledger link.</p></section>
+    <p class="muted" style="font-size:12px;margin-top:14px">Tap a chart bar to see its numbers; tap again to open it.</p></section>
   <section class="card"><h2>Control</h2><p class="muted" style="font-size:13px;margin:0 0 10px">Approvals: ${esc(MODES[mode()])}</p><div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" data-act="goalerts">Needs you</button><button class="btn" data-act="golog">Activity log</button><button class="btn" data-act="goclose">Month-end close</button><button class="btn" data-act="gobank">Bank statement</button></div></section>
   <section class="card"><h2>Ledger link</h2><p class="muted" style="font-size:13px;margin:0 0 6px">Your capital in and drawings also go to your personal Ledger.</p><p style="font-size:13px" class="${/^Error/.test(S.settings.ledgerStatus || '') ? 'neg' : ''}">${esc(S.settings.ledgerStatus || 'Not set up: add LEDGER_URL, LEDGER_KEY and LEDGER_ACCOUNT in Script Properties (see README).')}</p></section>
   <section class="card"><h2>Backup</h2><p class="muted" style="font-size:13px">Everything on this phone, as one file. The Google Sheet stays the main copy.</p><button class="btn" data-act="backup">Download backup</button></section>
@@ -774,14 +893,16 @@ function salesInvoices() {
   const owed = fromCents(open.reduce((a, i) => a + toCents(i.s.balance), 0)), late = open.filter(i => i.s.shown === 'overdue');
   const months = [...Array(6)].map((_, k) => addMonths(monthOf(todayMY()), k - 5));
   const got = months.map(m => fromCents(alive('Transactions').filter(t => t.kind === 'income' && t.invoiceId && live(t) && monthOf(t.date) === m).reduce((a, t) => a + toCents(t.amount), 0)));
-  const max = Math.max(1, ...got), f = S.salesFilter || 'all';
+  const billed = months.map(m => I.filter(i => live(i) && issued(i) && monthOf(i.issueDate) === m).reduce((a, i) => a + toCents(i.s.total), 0)), f = S.salesFilter || 'all';
+  const trend = chart({ kind: 'bars', label: 'Invoiced and collected, last 6 months', h: 170, labels: months.map(mon), ids: months.map(m => 'sales|month|' + m + '-01'), act: 'gorep', go: 'Open sales report ›',
+    bars: [{ c: 's1', v: billed }, { c: 's2', v: got.map(toCents) }], tip: i => `${new Date(months[i] + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}\nInvoiced ${fmt(fromCents(billed[i]))}\nCollected ${fmt(got[i])}` });
   const list = I.filter(i => f === 'all' || i.s.shown === f).sort((a, b) => String(b.issueDate).localeCompare(a.issueDate) || String(b.number).localeCompare(a.number));
   const chips = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['partPaid', 'Part paid'], ['overdue', 'Overdue'], ['paid', 'Paid']];
   return `<div class="bento">
   <section class="card"><h2>Outstanding</h2><div class="big">${money(owed)}</div><p class="muted" style="font-size:13px;margin:6px 0 12px">${open.length} unpaid · <span class="${late.length ? 'neg' : ''}">${late.length} overdue (${fmt(late.reduce((a, i) => a + i.s.balance, 0))})</span></p>
     <button class="btn primary" data-act="newinv">New invoice</button></section>
-  <section class="card"><h2>Collected per month</h2><div class="row" style="align-items:flex-end;gap:8px;height:120px">${months.map((m, k) => `<div style="flex:1;text-align:center"><div title="${fmt(got[k])}" style="height:${Math.round(got[k] / max * 90)}px;min-height:2px;background:var(--lime);border-radius:8px"></div><div class="muted" style="font-size:11px;margin-top:4px">${new Date(m + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'short' })}</div></div>`).join('')}</div>
-    <p class="muted" style="font-size:12px;margin:8px 0 0">This month: ${fmt(got[5])}</p></section>
+  <section class="card"><h2>Invoiced vs collected</h2>${legend([['Invoiced', 's1'], ['Collected', 's2']])}${trend}
+    <p class="muted" style="font-size:12px;margin:4px 0 0">This month: ${fmt(fromCents(billed[5]))} invoiced · ${fmt(got[5])} collected</p></section>
   <section class="card span2"><div class="chips" role="group" aria-label="Filter by status" style="margin-bottom:8px">${chips.map(([k, l]) => `<button class="btn ${f === k ? 'primary' : ''}" aria-pressed="${f === k}" data-act="sfilter" data-id="${k}">${l}</button>`).join('')}</div>
     ${list.length ? `<ul class="list">${list.map(i => `<li><button class="item" data-act="doc" data-id="${i.id}">${av(i.createdBy)}<span class="grow"><b>${esc(docNo(i))}</b> · ${esc(customer(i.customerId).name)}<br><span class="muted" style="font-size:13px">Issued ${esc(i.issueDate)} · due ${esc(i.dueDate || '—')}</span></span>
       <span style="text-align:right"><b>${money(i.s.shown === 'paid' || i.s.shown === 'draft' || i.s.shown === 'void' ? i.s.total : i.s.balance)}</b><br>${pill(i.s.shown)}</span></button></li>`).join('')}</ul>` : '<p class="empty">No invoices here yet.</p>'}</section></div>`;
@@ -1148,7 +1269,10 @@ function viewBudget() {
   const bar = (spent, bud, label, id) => { const pct = bud ? spent / bud * 100 : 0, left = fromCents(toCents(bud) - toCents(spent));
     return `<li style="display:block"><button class="item" data-act="budcat" data-id="${id}" style="display:block;width:100%"><div class="row spread"><b>${esc(label)}</b><span>${fmt(spent)} <span class="muted">of ${bud ? fmt(bud) : 'no budget'}</span></span></div>
       ${bud ? `<div class="bar" style="margin:6px 0"><i style="width:${Math.min(100, pct).toFixed(1)}%;background:var(--${budgetTone(pct)})"></i></div><div class="muted" style="font-size:13px">${left >= 0 ? fmt(left) + ' left' + (dl ? ' · ' + fmt(fromCents(Math.floor(toCents(left) / dl))) + ' a day' : '') : '<span class="neg">' + fmt(-left) + ' over</span>'} · ${Math.round(pct)}%</div>` : '<div class="muted" style="font-size:13px">Tap to set a budget</div>'}</button></li>`; };
-  return monthNav(m) + `<div class="bento">${goalCard(m)}<section class="card"><h2>Whole business · this month</h2><ul class="list">${bar(all, cap, 'All spending', '')}</ul>
+  const yr = [...Array(12)].map((_, i) => m.slice(0, 4) + '-' + String(i + 1).padStart(2, '0')), sp = yr.map(x => toCents(spentOf('', x))), bu = yr.map(x => toCents(budgetOf('', x)));
+  const year = chart({ kind: 'bars', label: 'Spending against budget, ' + m.slice(0, 4), h: 180, labels: yr.map(x => mon(x).slice(0, 3)), ids: yr, act: 'setmonth', go: 'Show this month ›', bars: [{ c: 's2', v: sp }], line: bu.some(Boolean) ? { v: bu } : null,
+    tip: i => `${new Date(yr[i] + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}\nSpent ${fmt(fromCents(sp[i]))}${bu[i] ? '\nBudget ' + fmt(fromCents(bu[i])) + ' · ' + Math.round(sp[i] / bu[i] * 100) + '%' : '\nNo budget'}` });
+  return monthNav(m) + `<div class="bento">${goalCard(m)}<section class="card span2"><h2>${m.slice(0, 4)} · spent vs budget</h2>${legend([['Spent', 's2'], ['Budget', 'text', 1]])}${year}</section><section class="card"><h2>Whole business · this month</h2><ul class="list">${bar(all, cap, 'All spending', '')}</ul>
     <button class="btn primary" style="margin-top:10px" data-act="budyear">Set yearly budget</button></section>
   <section class="card span2"><h2>By category</h2>${cats.length ? `<ul class="list">${cats.map(c => bar(spentOf(c.id, m), budgetOf(c.id, m), c.name, c.id)).join('')}</ul>` : '<p class="empty">No budgets yet. Tap "Set yearly budget".</p>'}</section></div>`;
 }
@@ -1191,7 +1315,10 @@ Object.assign(ACT, {
   delbpay: async id => { const t = S.rows.Transactions.get(id); if (!confirm('Delete this payment of ' + fmt(t.amount) + '?')) return; await save('Transactions', Object.assign({}, t, { deletedAt: new Date().toISOString() })); billView(t.billId); },
   rec: id => recForm(id), delrec: (_, b) => softDelete('Recurring', b.closest('form').elements.id.value, 'recurring item'),
   supp: id => partyForm('Suppliers', id), delsupp: (_, b) => softDelete('Suppliers', b.closest('form').elements.id.value, 'supplier'),
-  budyear: () => budgetYearForm(), gobills: () => { S.expTab = 'bills'; location.hash = 'expenses'; render(); }, gobudget: () => { S.expTab = 'budget'; location.hash = 'expenses'; render(); }, budcat: id => budgetYearForm(id || ''),
+  budyear: () => budgetYearForm(),
+  setmonth: id => { S.month = id; render(); }, expcat: id => { S.expCat = id === '*' || S.expCat === id ? null : id; render(); },
+  gocat: id => { S.month = monthOf(todayMY()); S.expTab = 'expenses'; S.expCat = id; location.hash = 'expenses'; render(); },
+  gorep: id => { const [t, k, ref] = id.split('|'); Object.assign(S, { repTab: t, repKind: k, repRef: ref }); location.hash = 'reports'; render(); }, gobills: () => { S.expTab = 'bills'; location.hash = 'expenses'; render(); }, gobudget: () => { S.expTab = 'budget'; location.hash = 'expenses'; render(); }, budcat: id => budgetYearForm(id || ''),
 });
 
 /* ================= phase 4: approvals, alerts, activity log ================= */
@@ -1362,24 +1489,30 @@ function simpleTable(key, title, head, rows, foot) {
 function repMonthly() {
   const D = repData(), end = monthOf(repPeriod().p.to), rows = [];
   for (let i = 11; i >= 0; i--) { const m = addMonths(end, -i), p = periodOf('month', m + '-01'), x = profitLoss(D, p.from, p.to, 'mpers'); rows.push([m, x.revenue + x.otherIncome, -(x.revenue + x.otherIncome + x.disposal - x.profit), x.profit]); }
-  return `<div class="bento">${simpleTable('monthly', '12 months to ' + end, ['Month', 'Income', 'Costs', 'Profit'], rows)}</div>`;
+  const ms = rows.map(r => r[0]), g = chart({ kind: 'bars', label: 'Income, costs and profit, 12 months to ' + end, h: 220, labels: ms.map(x => mon(x).slice(0, 3)), ids: ms.map(x => 'statements|month|' + x + '-01'), act: 'gorep', go: 'Open statements ›',
+    bars: [{ c: 's1', v: rows.map(r => r[1]) }, { c: 's2', v: rows.map(r => -r[2]) }], line: { v: rows.map(r => r[3]) }, tip: i => `${new Date(ms[i] + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}\nIncome ${fmt(fromCents(rows[i][1]))}\nCosts ${fmt(fromCents(-rows[i][2]))}\nProfit ${fmt(fromCents(rows[i][3]))}` });
+  return `<div class="bento"><section class="card span2"><h2>12 months to ${esc(end)}</h2>${legend([['Income', 's1'], ['Costs', 's2'], ['Profit', 'text', 1]])}${g}</section>${simpleTable('monthly', '12 months to ' + end, ['Month', 'Income', 'Costs', 'Profit'], rows)}</div>`;
 }
 function repBudget() {
   const { p } = repPeriod(), months = []; for (let m = monthOf(p.from); m <= monthOf(p.to); m = addMonths(m, 1)) months.push(m);
   const sum = f => months.reduce((t, m) => t + toCents(f(m)), 0);
   const rows = [{ id: '', name: 'All spending' }].concat(expCats()).map(c => [c.name, sum(m => budgetOf(c.id, m)), sum(m => spentOf(c.id, m))]).filter(r => r[1] || r[2]).map(r => [r[0], r[1], r[2], r[1] - r[2], r[1] ? Math.round(r[2] / r[1] * 100) + '%' : '—']);
-  return `<div class="bento">${simpleTable('budget', 'Budget vs actual · ' + p.label, ['Category', 'Budget', 'Actual', 'Left', 'Used'], rows)}</div>`;
+  const hb = rows.map(r => ({ label: r[0], v: r[2], of: r[1], c: r[1] && r[2] > r[1] ? 'neg' : 's2', sub: r[1] ? (r[3] >= 0 ? fmt(fromCents(r[3])) + ' left' : fmt(fromCents(-r[3])) + ' over') + ' · ' + r[4] : 'No budget' }));
+  return `<div class="bento">${rows.length ? `<section class="card span2"><h2>Spent against budget · ${esc(p.label)}</h2>${legend([['Spent', 's2'], ['Over budget', 'neg'], ['Budget mark', 'text', 1]])}${hbars(hb)}</section>` : ''}${simpleTable('budget', 'Budget vs actual · ' + p.label, ['Category', 'Budget', 'Actual', 'Left', 'Used'], rows)}</div>`;
 }
 function repAging() {
   const D = repData(), today = todayMY(), ow = owedAt(D, today);
   const by = (list, name) => { const g = {}; list.filter(x => x.bal > 0).forEach(x => { const k = name(x.doc); g[k] = g[k] || [0, 0, 0, 0, 0]; g[k][bucketOf(x.late)] += x.bal; }); return Object.entries(g).map(([k, v]) => [k, ...v, v.reduce((a, b) => a + b, 0)]).sort((a, b) => b[6] - a[6]); };
-  const H = ['Name'].concat(BUCKETS, ['Total']);
-  return `<div class="bento">${simpleTable('ar', 'Customers who owe you · ' + today, H, by(ow.ar, d => customer(d.customerId).name))}${simpleTable('ap', 'Suppliers you owe · ' + today, H, by(ow.ap, d => supplier(d.supplierId).name))}</div>`;
+  const H = ['Name'].concat(BUCKETS, ['Total']), AR = by(ow.ar, d => customer(d.customerId).name), AP = by(ow.ap, d => supplier(d.supplierId).name);
+  const col = ['var(--s1)'].concat([35, 60, 80, 100].map(p => `color-mix(in srgb, var(--neg) ${p}%, var(--card2))`));
+  const leg = `<div class="legend">${BUCKETS.map((b, k) => `<span><i style="background:${col[k]}"></i>${esc(b)}</span>`).join('')}</div>`, card = (t, R) => R.length ? `<section class="card"><h2>${t}</h2>${leg}${stackRows(R.slice(0, 10).map(r => ({ label: r[0], v: r.slice(1, 6) })), BUCKETS, col)}</section>` : '';
+  return `<div class="bento">${card('Who owes you, by age', AR)}${card('Who you owe, by age', AP)}${simpleTable('ar', 'Customers who owe you · ' + today, H, AR)}${simpleTable('ap', 'Suppliers you owe · ' + today, H, AP)}</div>`;
 }
 function repSales() {
   const { p } = repPeriod(), I = invoices().filter(i => live(i) && issued(i) && i.issueDate >= p.from && i.issueDate <= p.to), byC = {}, byI = {};
   I.forEach(i => { const n = customer(i.customerId).name; byC[n] = (byC[n] || 0) + toCents(inv(i).total); linesOf(i.id).forEach(l => { const k = (S.rows.Items.get(l.itemId) || {}).name || l.description || 'Other'; byI[k] = byI[k] || [0, 0]; byI[k][0] += Number(l.qty) || 0; byI[k][1] += toCents(l.amount); }); });
-  return `<div class="bento">${simpleTable('salesc', 'Sales by customer · ' + p.label, ['Customer', 'Invoiced'], Object.entries(byC).sort((a, b) => b[1] - a[1]))}
+  const top = (o, f) => Object.entries(o).map(([k, v]) => ({ label: k, v: f(v) })).sort((a, b) => b.v - a.v).slice(0, 8), tc = top(byC, v => v), ti = top(byI, v => v[1]).map(x => Object.assign(x, { c: 's2' }));
+  return `<div class="bento">${tc.length ? `<section class="card"><h2>Top customers · ${esc(p.label)}</h2>${hbars(tc)}</section><section class="card"><h2>Top items · ${esc(p.label)}</h2>${hbars(ti)}</section>` : ''}${simpleTable('salesc', 'Sales by customer · ' + p.label, ['Customer', 'Invoiced'], Object.entries(byC).sort((a, b) => b[1] - a[1]))}
     ${simpleTable('salesi', 'Sales by item · ' + p.label + ' (before invoice discounts)', ['Item', 'Qty', 'Amount'], Object.entries(byI).sort((a, b) => b[1][1] - a[1][1]).map(([k, v]) => [k, String(v[0]), v[1]]))}</div>`;
 }
 function repAssets() {
@@ -1620,7 +1753,10 @@ function repForecast() {
   const today = todayMY(), start = accounts().filter(isCash).reduce((t, a) => t + toCents(balance(a, txs())), 0);
   const F = forecast({ start, invoices: invoices().map(i => ({ i, s: inv(i) })).filter(x => ['sent', 'partPaid', 'overdue'].includes(x.s.shown) && x.s.balance > 0).map(x => ({ date: x.i.dueDate || today, bal: toCents(x.s.balance), text: docNo(x.i) + ' · ' + customer(x.i.customerId).name })),
     bills: bills().map(b => ({ b, s: bst(b) })).filter(x => ['open', 'partPaid', 'overdue'].includes(x.s.shown) && x.s.balance > 0 && live(x.b)).map(x => ({ date: x.b.dueDate || today, bal: toCents(x.s.balance), text: 'Bill · ' + supplier(x.b.supplierId).name })), recurring: alive('Recurring') }, today, 90);
-  return `<div class="bento">${[30, 60, 90].map(n => `<section class="card"><h2>In ${n} days</h2><div class="mid ${F.at(n) < 0 ? 'neg' : ''}">${money(fromCents(F.at(n)))}</div></section>`).join('')}
+  const days = [...Array(91)].map((_, i) => addDays(today, i)), bal = days.map((_, i) => F.at(i));
+  const g = chart({ kind: 'line', label: 'Cash balance, next 90 days', h: 220, v: bal, ticks: [[0, 'Today'], [30, '30 days'], [60, '60 days'], [90, '90 days']],
+    tip: i => { const ev = F.events.filter(e => e.date === days[i]); return `${new Date(days[i] + 'T00:00:00').toLocaleDateString('en-MY', { day: 'numeric', month: 'short' })} · ${fmt(fromCents(bal[i]))}${ev.slice(0, 3).map(e => '\n' + (e.amt > 0 ? '+' : '') + fmt(fromCents(e.amt)) + ' ' + e.text).join('')}${ev.length > 3 ? '\n+' + (ev.length - 3) + ' more' : ''}`; } });
+  return `<div class="bento"><section class="card span2"><h2>Cash in the next 90 days</h2>${g}</section>${[30, 60, 90].map(n => `<section class="card"><h2>In ${n} days</h2><div class="mid ${F.at(n) < 0 ? 'neg' : ''}">${money(fromCents(F.at(n)))}</div></section>`).join('')}
   <section class="card span2"><h2>Lowest point</h2><p><b class="${F.low.bal < 0 ? 'neg' : ''}">${fmt(fromCents(F.low.bal))}</b> on ${esc(F.low.date)}${F.low.bal < 0 ? ' · cash runs out: chase invoices or move bills' : ''}</p>
   <p class="muted" style="font-size:13px">From bank and cash today (${fmt(fromCents(start))}), unpaid invoices on their due dates (late ones counted today), unpaid bills and recurring entries. Budgets and new sales are not included.</p></section>
   ${simpleTable('forecast', 'Next 90 days', ['Date', 'What', 'Amount', 'Cash after'], F.events.map(e => [e.date, e.text + (e.late ? ' (late)' : ''), e.amt, e.bal]))}</div>`;
