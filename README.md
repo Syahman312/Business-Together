@@ -34,7 +34,7 @@ The server already writes every change to the `Log` tab, with the before and aft
    - Run `setup()` once and allow access. It makes all the tabs, the default categories, the settings, the Drive sub-folders, and a `Members` row for you as owner.
    - Run `testCore()` and check that it says "All core tests passed".
 3. **OAuth client.** In Google Cloud Console → APIs & Services → Credentials, create an **OAuth client ID** of type *Web application*. Set *Authorised JavaScript origins* to `https://syahman312.github.io`. Copy the client ID.
-4. **Deploy.** Deploy → New deployment → Web app. Set *Execute as*: **Me**. Set *Who has access*: **Anyone with a Google account**. Copy the `/exec` URL.
+4. **Deploy.** Deploy → New deployment → Web app. Set *Execute as*: **Me**. Set *Who has access*: **Anyone**. The app calls it with `fetch` from another site, which carries no Google cookies, so "Anyone with a Google account" would block every call. The sign-in token and the `Members` tab are the real gate. Copy the `/exec` URL.
 5. **Config.** In `index.html`, fill in `CONFIG.API_URL` (the `/exec` URL) and `CONFIG.CLIENT_ID`. Both are safe to make public: the `Members` check is the real gate.
 6. **Members.** Add your wife to the `Members` tab: `email`, `name`, `partner`, `TRUE`. Change the name `Owner` on your own row to your name.
 7. **GitHub Pages.** Repo Settings → Pages → deploy from branch `main`, folder `/`.
