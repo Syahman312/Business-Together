@@ -2,7 +2,7 @@
 
 A shared finance tracker for the business. It works on iPhone, iPad, Android and PC. It is one `index.html` PWA on GitHub Pages. Data lives in a Google Sheet, and receipts are saved in Google Drive.
 
-## Status: phases 1 to 6 built
+## Status: all 8 phases built
 
 | Built | Not yet |
 |---|---|
@@ -11,7 +11,9 @@ A shared finance tracker for the business. It works on iPhone, iPad, Android and
 | **Phase 3:** suppliers, bills (count on bill date, pay in parts, bill copy filed in Drive `Bills/YYYY-MM/`), recurring entries posted by the server every morning (6am), yearly budget split into months per category plus an overall cap, a reason is asked when a save goes over budget | |
 | **Phase 4:** approvals (Settings → Business profile → Approvals; default: a partner's over-budget spend waits for the owner's OK), "Needs you" screen (approve / ask / reject, overdue invoices, bills due, budget alerts), activity log with filters, restore deleted entries for 30 days, then a daily purge | |
 | **Phase 5:** Reports tab: statements pack in **MPERS or MFRS** (financial position, profit or loss, changes in equity, cash flows, notes), month / quarter / financial year with comparatives, Save as PDF and CSV; monthly P&L, budget vs actual, who owes (aging), sales by customer and item; fixed assets with depreciation; leases (MFRS 16); partner capital accounts; doubtful invoices | |
-| **Phase 6:** WhatsApp payment reminders (friendly / firm / final, templates in Settings), morning email digest (8am, off by default), receipt reading fills amount, date, shop and category | Month-end close, sales goal, tax helper (phase 7) · Ledger link, bank import, cash forecast (phase 8) |, activity log screen (phase 4) · Reports (phase 5) · reminders, OCR (6) · close, tax (7) · Ledger link (8) |
+| **Phase 6:** WhatsApp payment reminders (friendly / firm / final, templates in Settings), morning email digest (8am, off by default), receipt reading fills amount, date, shop and category | |
+| **Phase 7:** month-end close (Settings → Month-end close): checklist, statement balances, **lock** a month (the server refuses any add, edit or delete dated in it, from every phone, offline edits too; owner unlocks, logged); sales goal per month; tax set-aside (rate in Business profile, no default) with "Move to tax reserve"; tax helper: Form B / P / C estimate and capital allowance schedule | |
+| **Phase 8:** Ledger link (owner capital and drawings go to your personal Ledger), Dashboard summary endpoint, bank statement CSV import and matching, 30 / 60 / 90-day cash forecast, customer statement of account (PDF, WhatsApp), backup download | |, activity log screen (phase 4) · Reports (phase 5) · reminders, OCR (6) · close, tax (7) · Ledger link (8) |
 
 Invoice numbers are given by the server at sync, so two phones never make the same number. Totals, amount paid and status are also worked out on the server from the lines and payments. Revenue counts when an invoice is issued (accrual basis); a payment against it only moves cash.
 
@@ -26,6 +28,10 @@ Extra for phases 4–6:
 - **Receipt reading:** in Apps Script, Services (left side) → **+** → **Drive API** → Add. Without it the app still works; it just does not fill in receipts.
 - **Partnership:** in the `Members` tab, type each person's profit share in the new `share` column (e.g. 50 and 50). The reports split profit and capital by it.
 - `setup()` asks for two new permissions (Google Docs for receipt reading, email for the digest) and adds the daily 3am purge and 8am digest triggers.
+
+Extra for phases 7–8 (all optional):
+- **Ledger link:** Script Properties → add `LEDGER_URL` (Ledger's `/exec` link), `LEDGER_KEY` (the `KEY` at the top of Ledger's script; it must not be `''`), `LEDGER_ACCOUNT` (the name of the Ledger account your drawings go into, e.g. `Maybank`) and, if you like, `LEDGER_CATEGORY` (a Ledger category name). Only the owner's own capital in and drawings are sent, with fixed ids `biz-<id>`; edits update them and deletes remove them. It runs at each sync and again at 7am. Settings → Ledger link shows the last result.
+- **Dashboard tile:** Script Properties → `SUMMARY_KEY` (any long random text). Then `GET <exec URL>?action=summary&key=<SUMMARY_KEY>` returns `{ cash, toCollect, overdueCount, overdueAmount, pendingApprovals, salesGoalPct, lastSync }`. The Dashboard repo is not in this project, so its tile is not built here.
 
 ### How the reports count
 

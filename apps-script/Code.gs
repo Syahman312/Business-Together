@@ -4,8 +4,10 @@
 // Phase 4 adds approvals, the activity log screen, restore and a 30-day purge of deleted rows.
 // Phase 5 adds fixed assets, leases (MFRS), doubtful invoices and partner shares for the reports.
 // Phase 6 adds WhatsApp reminders, the morning email digest and receipt reading (OCR).
+// Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
+// Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-09.1';
+const VERSION = '2026-12-10.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -24,21 +26,43 @@ const TABLES = {
   Bills: ['number', 'supplierId', 'billDate', 'dueDate', 'total', 'paid', 'docStatus', 'fileId', 'categoryId', 'note', 'fileUrl'],
   Recurring: ['name', 'kind', 'amount', 'accountId', 'categoryId', 'frequency', 'nextDate', 'endDate', 'anchorDay'],   // anchorDay: day of month to keep, e.g. 31 → 30 Apr, 31 May
   Targets: ['month', 'type', 'categoryId', 'amount'],
-  FixedAssets: ['name', 'purchaseDate', 'cost', 'accountId', 'lifeMonths', 'residual', 'disposalDate', 'disposalAmount', 'disposalAccountId', 'note'],
+  FixedAssets: ['name', 'purchaseDate', 'cost', 'accountId', 'lifeMonths', 'residual', 'disposalDate', 'disposalAmount', 'disposalAccountId', 'note', 'caClass'],
   Leases: ['name', 'startDate', 'endDate', 'monthlyPayment', 'rate', 'accountId', 'categoryId', 'note'],   // used by the MFRS reports only
   Closes: ['month', 'checklist', 'lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'],
 };
 const PLAIN = { Members: ['email', 'name', 'role', 'active', 'share'], Log: ['at', 'email', 'device', 'action', 'table', 'recordId', 'summary', 'before', 'after'], Settings: ['key', 'value'] };
 // Tables the app may write in this phase. Later phases add to this list.
-const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases'];
+const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes'];
 // Settings keys anyone signed in may read; only the owner may change them
 const PROFILE = ['businessName', 'businessType', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
-  'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal'];
+  'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal', 'taxRate'];
 const NUMBERS = ['openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay', 'cost', 'lifeMonths', 'residual', 'disposalAmount', 'monthlyPayment', 'rate'];
 const cols = t => COMMON.concat(TABLES[t]);
 
 /* ---------------- entry points ---------------- */
-function doGet() { return out({ ok: true, msg: 'Business Tracker is running', v: VERSION }); }
+// GET ?action=summary&key=<SUMMARY_KEY>: read-only numbers for the Dashboard tile, nothing else
+function doGet(e) {
+  const p = (e && e.parameter) || {};
+  if (p.action !== 'summary') return out({ ok: true, msg: 'Business Tracker is running', v: VERSION });
+  const key = PropertiesService.getScriptProperties().getProperty('SUMMARY_KEY');
+  if (!key || p.key !== key) return out({ error: 'Wrong key' });
+  const ss = book(), cache = {}, L = t => readTable(ss, t, cache).list;
+  return out(summaryOf({ accounts: L('Accounts'), txs: L('Transactions'), invoices: L('Invoices'), bills: L('Bills'), targets: L('Targets'), tables: WRITABLE.map(L) }, Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd')));
+}
+// the same cash figure as the app's Home: bank and cash accounts, approved live entries only
+function summaryOf(d, today) {
+  const c = v => Math.round((Number(v) || 0) * 100), on = r => !r.deletedAt && (r.status || 'approved') === 'approved', m = today.slice(0, 7);
+  const eff = (t, id) => { const a = c(t.amount); if (t.kind === 'transfer') return (t.accountId === id ? -a : 0) + (t.toAccountId === id ? a : 0);
+    if (t.accountId !== id) return 0; return ['income', 'ownerCapital', 'assetSell'].indexOf(t.kind) >= 0 ? a : ['expense', 'ownerDraw', 'assetBuy'].indexOf(t.kind) >= 0 ? -a : 0; };
+  const T = d.txs.filter(on), cash = d.accounts.filter(a => on(a) && (a.type === 'bank' || a.type === 'cash')).reduce((s, a) => s + c(a.openingBalance) + T.reduce((x, t) => x + eff(t, a.id), 0), 0);
+  const open = d.invoices.filter(i => on(i) && (i.docStatus === 'sent' || i.docStatus === 'partPaid')), late = open.filter(i => i.dueDate && i.dueDate < today), owed = i => c(i.total) - c(i.paid);
+  const sales = d.invoices.filter(i => on(i) && i.docStatus !== 'draft' && i.docStatus !== 'void' && String(i.issueDate).slice(0, 7) === m).reduce((s, i) => s + c(i.total), 0)
+    + T.filter(t => t.kind === 'income' && !t.invoiceId && String(t.date).slice(0, 7) === m).reduce((s, t) => s + c(t.amount), 0);
+  const goal = d.targets.filter(t => !t.deletedAt && t.type === 'sales' && t.month === m).reduce((s, t) => s + c(t.amount), 0);
+  const last = d.tables.reduce((a, list) => list.reduce((b, r) => String(r.syncedAt) > b ? String(r.syncedAt) : b, a), '');
+  return { cash: cash / 100, toCollect: open.reduce((s, i) => s + owed(i), 0) / 100, overdueCount: late.length, overdueAmount: late.reduce((s, i) => s + owed(i), 0) / 100,
+    pendingApprovals: d.txs.concat(d.bills).filter(r => !r.deletedAt && r.status === 'pending').length, salesGoalPct: goal ? Math.round(sales / goal * 100) : null, lastSync: last };
+}
 
 function doPost(e) {
   try {
@@ -51,6 +75,8 @@ function doPost(e) {
     if (req.action === 'decide') return out(decide(req, me));
     if (req.action === 'log') return out(readLog(req));
     if (req.action === 'ocr') return out(ocr(req));
+    if (req.action === 'lock' || req.action === 'unlock') return out(lockMonth(req, me));
+    if (req.action === 'statement') return out(customerStatement(req, me));
     return out({ error: 'Unknown request: ' + req.action });
   } catch (err) {
     return out({ error: String(err && err.message || err), code: err && err.code || '' });
@@ -95,9 +121,13 @@ function sync(req, me) {
     const touched = {};   // invoices / quotes whose lines or payments changed
     (Array.isArray(req.changes) ? req.changes.slice(0, 500) : []).forEach(c => {
       try { results.push(applyChange(ss, cache, c, me, device)); docOf(c, touched); }
-      catch (err) { results.push({ id: c && c.row && c.row.id, error: String(err.message || err) }); }
+      catch (err) {   // send back the server's copy, so the phone puts its refused change back
+        const t = c && c.table, id = c && c.row && c.row.id, cur = WRITABLE.indexOf(t) >= 0 ? readTable(ss, t, cache).byId[id] || null : null;
+        results.push({ table: t, id: id, error: String(err.message || err), row: cur });
+      }
     });
     Object.keys(touched).forEach(id => { try { refreshDoc(ss, cache, id); } catch (x) {} });
+    if ((req.changes || []).some(c => c && c.row && /^owner/.test(c.row.kind))) { try { pushLedger(ss, cache); } catch (x) {} }
     const now = new Date().toISOString(), since = String(req.since || ''), rows = [];
     WRITABLE.forEach(t => readTable(ss, t, cache).list.forEach(r => { if (!since || String(r.syncedAt) > since) rows.push({ table: t, row: r }); }));
     return { ok: true, now: now, results: results, rows: rows, settings: settings(), members: members().filter(m => m.active).map(m => ({ email: m.email, name: m.name, role: m.role, share: m.share })), me: { email: me.email, role: me.role }, v: VERSION };
@@ -110,6 +140,10 @@ function applyChange(ss, cache, c, me, device) {
   const inc = clean(table, c.row);
   if (!/^[\w-]{8,64}$/.test(inc.id)) throw new Error('Bad id');
   const T = readTable(ss, table, cache), old = T.byId[inc.id] || null;
+  const shut = lockedMonths(ss, cache), hit = monthsOf(ss, cache, table, inc).concat(old ? monthsOf(ss, cache, table, old) : []).filter(m => shut[m]);
+  if (hit.length && !(table === 'Invoices' && old && reminded(old, inc))) throw new Error('Month ' + hit[0] + ' is locked: ask the owner to unlock it');
+  if (table === 'Closes' && old) ['lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'].forEach(k => inc[k] = old[k]);   // only lock / unlock change these
+  if (table === 'Closes' && !old) ['lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'].forEach(k => inc[k] = '');
   const now = new Date().toISOString();
   const win = resolve(old, inc);
   if (win === 'stale') {   // someone saved a newer version first: keep theirs, keep this one in the Log
@@ -184,6 +218,7 @@ function decide(req, me) {
     if (!r) throw new Error('Not synced yet: sync, then try again');
     if (d !== 'ask' && !canApprove(settings().approvalMode || 'overBudget', me, r)) throw new Error('You cannot approve your own entry');
     if (r.status !== 'pending') throw new Error('This was already decided');
+    if (monthsOf(ss, cache, table, r).some(m => lockedMonths(ss, cache)[m])) throw new Error('That month is locked: ask the owner to unlock it');
     if (d === 'reject' && !text) throw new Error('Say why it is rejected');
     if (d === 'ask' && !text) throw new Error('Type the question');
     const before = Object.assign({}, r), now = new Date().toISOString(), who = me.name || me.email;
@@ -222,6 +257,94 @@ function purgeDeleted() {
   } finally { lock.releaseLock(); }
 }
 
+/* ---------------- month-end close ---------------- */
+const isLocked = c => !c.deletedAt && !!c.lockedAt && !(c.unlockedAt && String(c.unlockedAt) > String(c.lockedAt));
+function lockedMonths(ss, cache) { const o = {}; readTable(ss, 'Closes', cache).list.forEach(c => { if (isLocked(c)) o[c.month] = true; }); return o; }
+// the months a row belongs to; an invoice line belongs to its invoice's month
+function monthsOf(ss, cache, table, r) {
+  const d = table === 'Transactions' ? [r.date] : table === 'Bills' ? [r.billDate] : table === 'Invoices' ? [r.issueDate] : table === 'FixedAssets' ? [r.purchaseDate, r.disposalDate]
+    : table === 'InvoiceLines' ? [(readTable(ss, 'Invoices', cache).byId[r.invoiceId] || {}).issueDate] : [];
+  return d.filter(Boolean).map(x => String(x).slice(0, 7));
+}
+function lockMonth(req, me) {
+  if (me.role !== 'owner') throw new Error('Only the owner can lock or unlock a month');
+  if (!/^\d{4}-\d{2}$/.test(req.month || '')) throw new Error('Bad month');
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(25000)) throw fail('Busy, try again', 'busy');
+  try {
+    const ss = book(), cache = {}, T = readTable(ss, 'Closes', cache), now = new Date().toISOString();
+    let r = T.list.find(c => c.month === req.month && !c.deletedAt);
+    if (!r) r = { id: Utilities.getUuid(), createdAt: now, createdBy: me.email, status: 'approved', month: req.month, checklist: '' };
+    if (req.action === 'lock') Object.assign(r, { lockedAt: now, lockedBy: me.email }); else Object.assign(r, { unlockedAt: now, unlockedBy: me.email });
+    if (req.checklist) r.checklist = String(req.checklist).slice(0, 2000);
+    Object.assign(r, { updatedAt: now, updatedBy: me.email, syncedAt: now });
+    writeRow(ss, 'Closes', T, r);
+    log(ss, me, String(req.device || ''), req.action, 'Closes', r.id, (req.action === 'lock' ? 'Locked ' : 'Unlocked ') + req.month, null, r);
+    return { ok: true, row: r };
+  } finally { lock.releaseLock(); }
+}
+
+/* ---------------- Ledger link: owner capital and drawings also land in the owner's personal Ledger ---------------- */
+// Script Properties: LEDGER_URL (Ledger's /exec), LEDGER_KEY (its secret KEY), LEDGER_ACCOUNT (the Ledger account name the money goes to or from),
+// LEDGER_CATEGORY (optional Ledger category name). Ledger merges by id, so ids are fixed: biz-<id>. Edits send it again; deletes go in del.
+const ledgerTag = r => !r.deletedAt && (r.status || 'approved') === 'approved' ? 'biz-' + r.id + '|' + r.updatedAt : r.ledgerRef ? 'gone' : '';
+function ledgerTx(r, accId, catId, biz, u) {
+  const a = Math.round((Number(r.amount) || 0) * 100) / 100, draw = r.kind === 'ownerDraw';
+  return { id: 'biz-' + r.id, u: u, date: r.date, desc: (draw ? 'Drawings from ' : 'Capital into ') + biz, amt: draw ? a : -a, cat: catId || '', acc: accId, shop: '', note: (r.note ? r.note + ' · ' : '') + 'From the Business app', att: [], tr: 0, to: '' };
+}
+// daily retry for anything that did not reach Ledger at sync time (a trigger passes an event, so it gets its own entry point)
+function ledgerDaily() { return pushLedger(book(), {}); }
+function pushLedger(ss, cache) {
+  const P = PropertiesService.getScriptProperties(), url = P.getProperty('LEDGER_URL'), key = P.getProperty('LEDGER_KEY'), accName = P.getProperty('LEDGER_ACCOUNT');
+  if (!url || !key || !accName) return 'off';
+  cache = cache || {};
+  const owner = members().find(m => m.role === 'owner' && m.active), T = readTable(ss, 'Transactions', cache);
+  const need = T.list.filter(r => /^owner/.test(r.kind) && (!r.partyId || !owner || r.partyId === owner.email) && ledgerTag(r) !== String(r.ledgerRef || '') && !(ledgerTag(r) === '' && !r.ledgerRef));
+  if (!need.length) return 'nothing';
+  const call = body => { const res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'text/plain', payload: JSON.stringify(body), muteHttpExceptions: true }); const j = JSON.parse(res.getContentText() || '{}'); if (j.error) throw new Error('Ledger: ' + j.error); return j; };
+  try {
+    const L = call({ action: 'read', key: key }).data || {}, acc = (L.accs || []).find(a => String(a.name).toLowerCase() === accName.toLowerCase());
+    if (!acc) throw new Error('Ledger has no account called ' + accName);
+    const cn = (P.getProperty('LEDGER_CATEGORY') || '').toLowerCase(), cat = cn ? (L.cats || []).find(c => String(c.name).toLowerCase() === cn) : null;
+    const u = Date.now(), tx = [], del = {}, biz = settings().businessName || 'Business';
+    need.forEach(r => { if (ledgerTag(r) === 'gone') del['biz-' + r.id] = u; else tx.push(ledgerTx(r, acc.id, cat && cat.id, biz, u)); });
+    call({ action: 'sync', key: key, data: { cfg: { u: 0 }, tx: tx, del: del }, full: true });
+    const now = new Date().toISOString();
+    need.forEach(r => writeRow(ss, 'Transactions', T, Object.assign(r, { ledgerRef: ledgerTag(r) === 'gone' ? '' : ledgerTag(r), syncedAt: now })));
+    setSetting('ledgerStatus', 'OK · ' + need.length + ' sent ' + Utilities.formatDate(new Date(), TZ, 'd MMM HH:mm'));
+    return 'sent ' + need.length;
+  } catch (e) { setSetting('ledgerStatus', 'Error: ' + e.message); throw e; }
+}
+
+/* ---------------- customer statement of account (PDF) ---------------- */
+// invoices add, payments take away; opening balance is everything before `from`
+function statementRows(invs, pays, from, to) {
+  const c = v => Math.round((Number(v) || 0) * 100), on = r => !r.deletedAt && (r.status || 'approved') === 'approved', issued = i => i.docStatus !== 'draft' && i.docStatus !== 'void';
+  const I = invs.filter(i => on(i) && issued(i)), P = pays.filter(on);
+  const open = I.filter(i => i.issueDate < from).reduce((s, i) => s + c(i.total), 0) - P.filter(t => t.date < from).reduce((s, t) => s + c(t.amount), 0);
+  const ev = I.filter(i => i.issueDate >= from && i.issueDate <= to).map(i => ({ date: i.issueDate, text: 'Invoice ' + i.number, amt: c(i.total) }))
+    .concat(P.filter(t => t.date >= from && t.date <= to).map(t => ({ date: t.date, text: 'Payment received' + (t.note ? ' · ' + t.note : ''), amt: -c(t.amount) }))).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : b.amt - a.amt);
+  let bal = open; ev.forEach(e => { bal += e.amt; e.bal = bal; });
+  return { open: open, rows: ev, close: bal };
+}
+function customerStatement(req, me) {
+  const ss = book(), cache = {}, cu = readTable(ss, 'Customers', cache).byId[req.customerId];
+  if (!cu) throw new Error('Customer not synced yet');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(req.from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(req.to || '')) throw new Error('Bad dates');
+  const invs = readTable(ss, 'Invoices', cache).list.filter(i => i.customerId === cu.id), ids = {}; invs.forEach(i => ids[i.id] = 1);
+  const st = statementRows(invs, readTable(ss, 'Transactions', cache).list.filter(t => t.kind === 'income' && ids[t.invoiceId]), req.from, req.to), s = settings();
+  const e = v => String(v == null ? '' : v).replace(/[&<>"]/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[x]), m = c => (c < 0 ? '-' : '') + 'RM ' + (Math.abs(c) / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const html = '<html><body style="font-family:Arial,sans-serif;font-size:11pt;margin:30px"><b style="font-size:16pt">' + e(s.businessName) + '</b><br>' + e(s.address).replace(/\n/g, '<br>') +
+    '<h2>Statement of account</h2><p>' + e(cu.name) + '<br>' + e(cu.address).replace(/\n/g, '<br>') + '</p><p>Period: ' + req.from + ' to ' + req.to + '</p>' +
+    '<table width="100%" cellpadding="6" style="border-collapse:collapse"><tr style="background:#eee"><th align="left">Date</th><th align="left">Details</th><th align="right">Amount</th><th align="right">Balance</th></tr>' +
+    '<tr><td>' + req.from + '</td><td>Balance brought forward</td><td></td><td align="right">' + m(st.open) + '</td></tr>' +
+    st.rows.map(r => '<tr style="border-bottom:1px solid #ddd"><td>' + r.date + '</td><td>' + e(r.text) + '</td><td align="right">' + m(r.amt) + '</td><td align="right">' + m(r.bal) + '</td></tr>').join('') +
+    '<tr><td></td><td><b>Balance due</b></td><td></td><td align="right"><b>' + m(st.close) + '</b></td></tr></table>' + (s.bankDetails ? '<p><b>Payment details</b><br>' + e(s.bankDetails).replace(/\n/g, '<br>') + '</p>' : '') + '</body></html>';
+  const f = monthFolder('Statements', req.to).createFile(Utilities.newBlob(html, 'text/html', 'x.html').getAs('application/pdf').setName('SOA_' + String(cu.name).replace(/[^\w\- ]+/g, '').replace(/\s+/g, '').slice(0, 40) + '_' + req.to + '.pdf'));
+  if (req.share) { try { f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (x) {} }
+  log(ss, me, String(req.device || ''), 'pdf', 'Customers', cu.id, 'Made statement for ' + cu.name + ' to ' + req.to, null, null);
+  return { url: f.getUrl(), balance: st.close / 100 };
+}
+
 // Keep only known columns, numbers as numbers with 2 decimals, text trimmed
 function clean(table, row) {
   if (!row || typeof row !== 'object') throw new Error('No row');
@@ -233,7 +356,7 @@ function clean(table, row) {
     else o[k] = String(v).slice(0, 2000);
   });
   ['date', 'issueDate', 'dueDate', 'billDate', 'nextDate', 'endDate', 'validUntil', 'purchaseDate', 'disposalDate', 'startDate'].forEach(k => { if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(k + ' must be YYYY-MM-DD'); });
-  if (table === 'Targets' && !/^\d{4}-\d{2}$/.test(o.month)) throw new Error('month must be YYYY-MM');
+  if ((table === 'Targets' || table === 'Closes') && !/^\d{4}-\d{2}$/.test(o.month)) throw new Error('month must be YYYY-MM');
   return o;
 }
 
@@ -456,8 +579,8 @@ function postRecurring() {
   } finally { lock.releaseLock(); }
 }
 function installTriggers() {
-  const want = { postRecurring: 6, purgeDeleted: 3, dailyDigest: 8 };
-  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() in want).forEach(t => ScriptApp.deleteTrigger(t));
+  const want = { postRecurring: 6, purgeDeleted: 3, dailyDigest: 8, ledgerDaily: 7 };
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() in want || t.getHandlerFunction() === 'pushLedger').forEach(t => ScriptApp.deleteTrigger(t));
   Object.keys(want).forEach(f => ScriptApp.newTrigger(f).timeBased().everyDays(1).atHour(want[f]).inTimezone(TZ).create());
 }
 
@@ -549,7 +672,7 @@ function setup() {
   [['quotePrefix', 'QUO-'], ['nextQuoteNo', 1], ['businessType', 'sole'], ['fyEnd', '12-31'], ['framework', 'mpers'], ['eclRates', '0,1,5,20,50'], ['transitionDate', '']].forEach(r => { if (!(r[0] in have)) st.appendRow(r); });
   const m = ss.getSheetByName('Members');
   if (m.getLastRow() < 2) m.appendRow([Session.getEffectiveUser().getEmail(), 'Owner', 'owner', true]);
-  ['Receipts', 'Invoices', 'Bills', 'Branding'].forEach(n => { const r = DriveApp.getFolderById(prop('ROOT_FOLDER_ID')); if (!r.getFoldersByName(n).hasNext()) r.createFolder(n); });
+  ['Receipts', 'Invoices', 'Bills', 'Branding', 'Statements'].forEach(n => { const r = DriveApp.getFolderById(prop('ROOT_FOLDER_ID')); if (!r.getFoldersByName(n).hasNext()) r.createFolder(n); });
   UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo', { muteHttpExceptions: true });   // asks for the "connect to an external service" permission now
   DocumentApp.getActiveDocument; MailApp.getRemainingDailyQuota();   // asks for the Docs (receipt reading) and email permissions now
   installTriggers();
@@ -603,5 +726,15 @@ function testCore() {
   a(DG.length === 3 && /INV-1 · Cust · RM 60.00/.test(DG[0]) && /Bill due Sup/.test(DG[1]) && /1 entry is waiting/.test(DG[2]), 'digest ' + DG.join(' | '));
   a(digestLines({ invoices: [], bills: [], txs: [], customers: {}, suppliers: {} }, '2026-12-09').length === 0, 'no digest when nothing due');
   testParseReceipt();
+  a(isLocked({ lockedAt: '2026-12-01T00:00Z' }) && !isLocked({ lockedAt: '2026-12-01T00:00Z', unlockedAt: '2026-12-02T00:00Z' }) && isLocked({ lockedAt: '2026-12-03T00:00Z', unlockedAt: '2026-12-02T00:00Z' }), 'lock, unlock, lock again');
+  const lt = ledgerTx({ id: 'x1', kind: 'ownerDraw', amount: 500, date: '2026-12-01' }, 'A', '', 'Kedai', 9);
+  a(lt.id === 'biz-x1' && lt.amt === 500 && lt.acc === 'A' && lt.u === 9 && ledgerTx({ id: 'x', kind: 'ownerCapital', amount: 2 }, 'A').amt === -2, 'drawings go into personal, capital comes out');
+  a(ledgerTag({ id: 'x', updatedAt: 'u1' }) === 'biz-x|u1' && ledgerTag({ id: 'x', deletedAt: 'd', ledgerRef: 'biz-x|u1' }) === 'gone' && ledgerTag({ id: 'x', status: 'pending' }) === '', 'ledger tags');
+  const SR = statementRows([{ id: 'i1', number: 'INV-1', issueDate: '2026-10-01', total: 100, docStatus: 'sent' }, { id: 'i2', number: 'INV-2', issueDate: '2026-11-05', total: 50, docStatus: 'sent' }, { id: 'i3', issueDate: '2026-11-06', total: 9, docStatus: 'draft' }],
+    [{ amount: 30, date: '2026-10-20' }, { amount: 100, date: '2026-11-10' }], '2026-11-01', '2026-11-30');
+  a(SR.open === 7000 && SR.rows.length === 2 && SR.rows[1].bal === 2000 && SR.close === 2000, 'customer statement');
+  const SU = summaryOf({ accounts: [{ id: 'b', type: 'bank', openingBalance: 100 }, { id: 'l', type: 'loan', openingBalance: -50 }], txs: [{ kind: 'income', amount: 20, accountId: 'b', date: '2026-12-02' }, { kind: 'expense', amount: 5, accountId: 'b', status: 'pending' }, { kind: 'transfer', amount: 10, accountId: 'b', toAccountId: 'l' }],
+    invoices: [{ docStatus: 'sent', total: 80, paid: 30, dueDate: '2026-12-01', issueDate: '2026-12-01' }], bills: [], targets: [{ type: 'sales', month: '2026-12', amount: 200 }], tables: [[{ syncedAt: 'z' }]] }, '2026-12-09');
+  a(SU.cash === 110 && SU.toCollect === 50 && SU.overdueCount === 1 && SU.pendingApprovals === 1 && SU.salesGoalPct === 50 && SU.lastSync === 'z', 'summary ' + JSON.stringify(SU));
   return 'All core tests passed';
 }

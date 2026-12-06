@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
@@ -96,6 +96,25 @@ assert.ok(plm.impair > pl.impair, 'MFRS adds expected credit loss on overdue inv
 const ps = A.partnerSplit(D, '2026-01-01', '2026-03-31', 'mpers'), pq = A.position(D, '2026-03-31', 'mpers');
 assert.strictEqual(ps.reduce((s, p) => s + p.closing, 0), pq.equity, 'partner capital adds up to equity');
 assert.deepStrictEqual([ps[0].drawings, ps[1].capitalIn], [70000, 200000]);
+
+// tax helper and capital allowances
+assert.deepStrictEqual([A.taxIndividual(5000000), A.taxIndividual(10000000), A.taxIndividual(500000), A.taxIndividual(0)], [150000, 940000, 0, 0], 'LHDN table: RM 50k → 1,500, RM 100k → 9,400');
+assert.deepStrictEqual([A.taxSme(10000000), A.taxSme(20000000), A.taxSme(-5)], [1500000, 2250000 + 850000, 0]);
+const PC = { cost: 10000, purchaseDate: '2026-03-01', caClass: 'general' }, fy = y => A.periodOf('year', y + '-06-01', '12-31');
+assert.deepStrictEqual(J(A.caFor(PC, fy(2026), '12-31')), { ia: 200000, aa: 140000, before: 0, residual: 660000 });
+assert.deepStrictEqual(J(A.caFor(PC, fy(2031), '12-31')), { ia: 0, aa: 100000, before: 900000, residual: 0 }, 'AA stops when the cost is used up');
+assert.strictEqual(A.caFor({ cost: 1500, purchaseDate: '2026-03-01', caClass: 'small' }, fy(2026), '12-31').ia, 150000);
+assert.strictEqual(A.caFor(PC, fy(2025), '12-31').ia + A.caFor(PC, fy(2025), '12-31').aa, 0, 'nothing before purchase');
+// cash forecast
+const FC = A.forecast({ start: 100000, invoices: [{ date: '2026-12-20', bal: 50000 }, { date: '2026-11-01', bal: 1000 }], bills: [{ date: '2026-12-10', bal: 120000 }],
+  recurring: [{ name: 'Rent', kind: 'expense', amount: 300, frequency: 'monthly', nextDate: '2026-12-15', anchorDay: 15 }] }, '2026-12-06', 45);
+assert.deepStrictEqual([FC.low.bal, FC.low.date, FC.at(45), FC.events.length], [-49000, '2026-12-15', 100000 + 50000 + 1000 - 120000 - 60000, 5], 'forecast finds the low point');
+// bank statement import
+const BL = A.parseBankCsv('Account,123\nDate,Description,Debit,Credit,Balance\n03/12/2026,"SHOP, A",380.10,,1000\n04/12/2026,DuitNow from Ali,,"1,200.00",2200\n05-Dec-26,FEE,1.00,,2199');
+assert.deepStrictEqual(J(BL), [{ date: '2026-12-03', desc: 'SHOP, A', amt: -38010 }, { date: '2026-12-04', desc: 'DuitNow from Ali', amt: 120000 }, { date: '2026-12-05', desc: 'FEE', amt: -100 }]);
+assert.deepStrictEqual(J(A.parseBankCsv('Tarikh;Butiran;Amaun\n2026-12-01;X;-5.00\n2026-12-02;Y;(7.50)')).map(x => x.amt), [-500, -750]);
+const MB = A.matchBank(BL, [{ id: 'e1', kind: 'expense', amount: 380.1, accountId: 'bk', date: '2026-12-01' }, { id: 'e2', kind: 'income', amount: 1200, accountId: 'bk', date: '2026-12-20' }], 'bk');
+assert.deepStrictEqual(J(MB.map(x => x.match)), ['e1', '', ''], 'match by amount within 3 days only');
 
 // 2. Code.gs pure parts, with tiny stand-ins for Apps Script services
 const gs = fs.readFileSync(path.join(root, 'apps-script', 'Code.gs'), 'utf8');
