@@ -2,13 +2,16 @@
 
 A shared finance tracker for the business. It works on iPhone, iPad, Android and PC. It is one `index.html` PWA on GitHub Pages. Data lives in a Google Sheet, and receipts are saved in Google Drive.
 
-## Status: phases 1, 2 and 3 built
+## Status: phases 1 to 6 built
 
 | Built | Not yet |
 |---|---|
 | **Phase 1:** offline PWA, Google sign-in with the Members check, accounts, categories, expenses with receipt photos filed in Drive, sync pill | |
 | **Phase 2:** customers, items, invoices with lines, discounts, part payments, quotations turned into invoices, invoice/quotation PDFs filed in Drive `Invoices/YYYY-MM/`, send by WhatsApp, business profile (owner edits) | |
-| **Phase 3:** suppliers, bills (count on bill date, pay in parts, bill copy filed in Drive `Bills/YYYY-MM/`), recurring entries posted by the server every morning (6am), yearly budget split into months per category plus an overall cap, a reason is asked when a save goes over budget | Approvals, activity log screen (phase 4) · Reports (phase 5) · reminders, OCR (6) · close, tax (7) · Ledger link (8) |
+| **Phase 3:** suppliers, bills (count on bill date, pay in parts, bill copy filed in Drive `Bills/YYYY-MM/`), recurring entries posted by the server every morning (6am), yearly budget split into months per category plus an overall cap, a reason is asked when a save goes over budget | |
+| **Phase 4:** approvals (Settings → Business profile → Approvals; default: a partner's over-budget spend waits for the owner's OK), "Needs you" screen (approve / ask / reject, overdue invoices, bills due, budget alerts), activity log with filters, restore deleted entries for 30 days, then a daily purge | |
+| **Phase 5:** Reports tab: statements pack in **MPERS or MFRS** (financial position, profit or loss, changes in equity, cash flows, notes), month / quarter / financial year with comparatives, Save as PDF and CSV; monthly P&L, budget vs actual, who owes (aging), sales by customer and item; fixed assets with depreciation; leases (MFRS 16); partner capital accounts; doubtful invoices | |
+| **Phase 6:** WhatsApp payment reminders (friendly / firm / final, templates in Settings), morning email digest (8am, off by default), receipt reading fills amount, date, shop and category | Month-end close, sales goal, tax helper (phase 7) · Ledger link, bank import, cash forecast (phase 8) |, activity log screen (phase 4) · Reports (phase 5) · reminders, OCR (6) · close, tax (7) · Ledger link (8) |
 
 Invoice numbers are given by the server at sync, so two phones never make the same number. Totals, amount paid and status are also worked out on the server from the lines and payments. Revenue counts when an invoice is issued (accrual basis); a payment against it only moves cash.
 
@@ -18,6 +21,19 @@ Invoice numbers are given by the server at sync, so two phones never make the sa
 2. Run `setup()` once. It adds the new columns and settings and leaves your data alone.
 3. Run `testCore()`. It should finish with no error.
 4. Deploy → Manage deployments → ✏️ → Version: **New version** → Deploy. The link stays the same.
+
+Extra for phases 4–6:
+- **Receipt reading:** in Apps Script, Services (left side) → **+** → **Drive API** → Add. Without it the app still works; it just does not fill in receipts.
+- **Partnership:** in the `Members` tab, type each person's profit share in the new `share` column (e.g. 50 and 50). The reports split profit and capital by it.
+- `setup()` asks for two new permissions (Google Docs for receipt reading, email for the digest) and adds the daily 3am purge and 8am digest triggers.
+
+### How the reports count
+
+- Only approved, not deleted entries count. Waiting or rejected ones are left out.
+- Opening balances of accounts, and fixed assets bought before using the app, count as capital put in.
+- Buying or selling a fixed asset from an account also adds a cash entry, so the bank balance and the cash flow see it.
+- The balance sheet shows an "Unreconciled difference" line if assets ≠ liabilities + equity. The tests check it is 0.
+- Leases: keep recording the rent as normal expenses in the lease's category. The MFRS version swaps those payments for depreciation and interest.
 
 ## Does it connect to Ledger (Finance-Tracker)?
 

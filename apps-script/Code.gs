@@ -1,8 +1,11 @@
 // BUSINESS TRACKER — Apps Script backend (phase 1: core).
 // Phase 2 adds sales: customers, items, invoices, quotations, payments, invoice PDFs.
 // Phase 3 adds suppliers, bills, recurring entries (posted by a daily trigger) and budgets.
+// Phase 4 adds approvals, the activity log screen, restore and a 30-day purge of deleted rows.
+// Phase 5 adds fixed assets, leases (MFRS), doubtful invoices and partner shares for the reports.
+// Phase 6 adds WhatsApp reminders, the morning email digest and receipt reading (OCR).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-08.1';
+const VERSION = '2026-12-09.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -11,24 +14,27 @@ const COMMON = ['id', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'delet
 const TABLES = {
   Accounts: ['name', 'type', 'openingBalance', 'order', 'logo'],
   Categories: ['name', 'kind', 'parentId', 'group'],
-  Transactions: ['date', 'kind', 'amount', 'accountId', 'toAccountId', 'categoryId', 'partyId', 'shop', 'note', 'fileId', 'fileUrl', 'invoiceId', 'billId', 'recurringId', 'ledgerRef'],
+  Transactions: ['date', 'kind', 'amount', 'accountId', 'toAccountId', 'categoryId', 'partyId', 'shop', 'note', 'fileId', 'fileUrl', 'invoiceId', 'billId', 'recurringId', 'ledgerRef', 'assetId'],
   Customers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo'],
   Suppliers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo'],
   Items: ['name', 'unitPrice', 'kind', 'active'],
-  Invoices: ['number', 'customerId', 'issueDate', 'dueDate', 'subtotal', 'discount', 'total', 'paid', 'docStatus', 'pdfFileId', 'lastReminderAt', 'reminderCount'],
+  Invoices: ['number', 'customerId', 'issueDate', 'dueDate', 'subtotal', 'discount', 'total', 'paid', 'docStatus', 'pdfFileId', 'lastReminderAt', 'reminderCount', 'doubtful'],
   InvoiceLines: ['invoiceId', 'itemId', 'description', 'qty', 'unitPrice', 'amount'],   // invoiceId may also be a quote's id
   Quotes: ['number', 'customerId', 'issueDate', 'dueDate', 'validUntil', 'subtotal', 'discount', 'total', 'docStatus', 'convertedInvoiceId'],
   Bills: ['number', 'supplierId', 'billDate', 'dueDate', 'total', 'paid', 'docStatus', 'fileId', 'categoryId', 'note', 'fileUrl'],
   Recurring: ['name', 'kind', 'amount', 'accountId', 'categoryId', 'frequency', 'nextDate', 'endDate', 'anchorDay'],   // anchorDay: day of month to keep, e.g. 31 → 30 Apr, 31 May
   Targets: ['month', 'type', 'categoryId', 'amount'],
+  FixedAssets: ['name', 'purchaseDate', 'cost', 'accountId', 'lifeMonths', 'residual', 'disposalDate', 'disposalAmount', 'disposalAccountId', 'note'],
+  Leases: ['name', 'startDate', 'endDate', 'monthlyPayment', 'rate', 'accountId', 'categoryId', 'note'],   // used by the MFRS reports only
   Closes: ['month', 'checklist', 'lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'],
 };
-const PLAIN = { Members: ['email', 'name', 'role', 'active'], Log: ['at', 'email', 'device', 'action', 'table', 'recordId', 'summary', 'before', 'after'], Settings: ['key', 'value'] };
+const PLAIN = { Members: ['email', 'name', 'role', 'active', 'share'], Log: ['at', 'email', 'device', 'action', 'table', 'recordId', 'summary', 'before', 'after'], Settings: ['key', 'value'] };
 // Tables the app may write in this phase. Later phases add to this list.
-const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets'];
+const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases'];
 // Settings keys anyone signed in may read; only the owner may change them
-const PROFILE = ['businessName', 'businessType', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd'];
-const NUMBERS = ['openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay'];
+const PROFILE = ['businessName', 'businessType', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
+  'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal'];
+const NUMBERS = ['openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay', 'cost', 'lifeMonths', 'residual', 'disposalAmount', 'monthlyPayment', 'rate'];
 const cols = t => COMMON.concat(TABLES[t]);
 
 /* ---------------- entry points ---------------- */
@@ -42,6 +48,9 @@ function doPost(e) {
     if (req.action === 'upload') return out(upload(req, me));
     if (req.action === 'settings') return out(saveSettings(req, me));
     if (req.action === 'pdf') return out(invoicePdf(req, me));
+    if (req.action === 'decide') return out(decide(req, me));
+    if (req.action === 'log') return out(readLog(req));
+    if (req.action === 'ocr') return out(ocr(req));
     return out({ error: 'Unknown request: ' + req.action });
   } catch (err) {
     return out({ error: String(err && err.message || err), code: err && err.code || '' });
@@ -74,7 +83,7 @@ function auth(token) {
   return m;
 }
 function members() {
-  return readPlain('Members').map(r => ({ email: String(r.email).trim().toLowerCase(), name: String(r.name || ''), role: r.role === 'owner' ? 'owner' : 'partner', active: r.active === true || /^(true|yes|1)$/i.test(String(r.active)) }));
+  return readPlain('Members').map(r => ({ email: String(r.email).trim().toLowerCase(), name: String(r.name || ''), role: r.role === 'owner' ? 'owner' : 'partner', active: r.active === true || /^(true|yes|1)$/i.test(String(r.active)), share: Number(r.share) || 0 }));
 }
 
 /* ---------------- sync: push changes, then pull everything newer than `since` ---------------- */
@@ -91,7 +100,7 @@ function sync(req, me) {
     Object.keys(touched).forEach(id => { try { refreshDoc(ss, cache, id); } catch (x) {} });
     const now = new Date().toISOString(), since = String(req.since || ''), rows = [];
     WRITABLE.forEach(t => readTable(ss, t, cache).list.forEach(r => { if (!since || String(r.syncedAt) > since) rows.push({ table: t, row: r }); }));
-    return { ok: true, now: now, results: results, rows: rows, settings: settings(), members: members().filter(m => m.active).map(m => ({ email: m.email, name: m.name, role: m.role })), me: { email: me.email, role: me.role }, v: VERSION };
+    return { ok: true, now: now, results: results, rows: rows, settings: settings(), members: members().filter(m => m.active).map(m => ({ email: m.email, name: m.name, role: m.role, share: m.share })), me: { email: me.email, role: me.role }, v: VERSION };
   } finally { lock.releaseLock(); }
 }
 
@@ -109,11 +118,13 @@ function applyChange(ss, cache, c, me, device) {
   }
   // invoice lines are part of editing an invoice, not entries of their own
   if (inc.deletedAt && !(old && old.deletedAt) && table !== 'InvoiceLines') canDelete(me, old);
+  if (!inc.deletedAt && old && old.deletedAt && me.role !== 'owner' && old.updatedBy !== me.email) throw new Error('Only the owner or the person who deleted it can restore this');
   // the server, not the device, decides who made the row and when
   inc.createdAt = old ? old.createdAt : (inc.createdAt || now);
   inc.createdBy = old ? old.createdBy : me.email;
   inc.updatedBy = me.email;
-  inc.status = old ? old.status : 'approved';   // approval rules arrive in phase 4
+  const mode = settings().approvalMode || 'overBudget';
+  inc.status = statusFor(mode, me, table, inc, old, () => overBudget(readTable(ss, 'Targets', cache).list, readTable(ss, 'Transactions', cache).list, readTable(ss, 'Bills', cache).list, table, inc));
   if (!old && (table === 'Invoices' || table === 'Quotes') && !inc.number) inc.number = nextNumber(table);
   if (old && (table === 'Invoices' || table === 'Quotes')) inc.number = old.number;   // numbers never change once given
   inc.syncedAt = now;
@@ -124,7 +135,7 @@ function applyChange(ss, cache, c, me, device) {
   if (old) T.list[T.list.indexOf(old)] = inc;
   T.byId[inc.id] = inc;
   if (table === 'Transactions' && inc.fileId && !inc.deletedAt) { try { fileReceipt(inc); } catch (x) {} }
-  const action = !old ? 'create' : inc.deletedAt && !old.deletedAt ? 'delete' : !inc.deletedAt && old.deletedAt ? 'restore' : 'update';
+  const action = !old ? 'create' : inc.deletedAt && !old.deletedAt ? 'delete' : !inc.deletedAt && old.deletedAt ? 'restore' : reminded(old, inc) ? 'reminder' : 'update';
   log(ss, me, device, action, table, inc.id, summary(action, table, inc, old), old, inc);
   return { id: inc.id, ok: true };
 }
@@ -141,6 +152,76 @@ function canDelete(me, old) {
   if (old.createdBy !== me.email || !(age < 24 * 3600 * 1000)) throw new Error('Only the owner can delete this (partners can delete their own entries for 24 hours)');
 }
 
+/* ---------------- approvals ---------------- */
+// approvalMode: off · overBudget (default: a partner's over-budget spend needs the owner's OK) · partnerNeedsOwner · eachOther
+const MONEY_TABLES = ['Transactions', 'Bills'];
+const MONEY_FIELDS = ['kind', 'amount', 'total', 'date', 'billDate', 'categoryId', 'accountId', 'toAccountId'];
+function statusFor(mode, me, table, inc, old, over) {
+  if (MONEY_TABLES.indexOf(table) < 0 || inc.deletedAt) return old ? old.status || 'approved' : 'approved';
+  if (old && !MONEY_FIELDS.some(k => String(old[k]) !== String(inc[k]))) return old.status || 'approved';   // a note or a file is not a new spend
+  const needs = mode === 'off' ? false : mode === 'eachOther' ? true : me.role !== 'owner' && (mode === 'partnerNeedsOwner' || over());
+  return needs ? 'pending' : 'approved';
+}
+const canApprove = (mode, me, row) => mode === 'eachOther' ? row.createdBy !== me.email : me.role === 'owner';
+// true when this expense or bill takes its category, or the whole business, over the month's budget
+function overBudget(targets, txs, bills, table, inc) {
+  const exp = table === 'Bills' ? inc.docStatus !== 'void' : inc.kind === 'expense' && !inc.billId;
+  if (!exp) return false;
+  const month = String(table === 'Bills' ? inc.billDate : inc.date).slice(0, 7), c = v => Math.round((Number(v) || 0) * 100), on = r => !r.deletedAt && r.status !== 'rejected' && r.id !== inc.id;
+  const lim = cat => targets.filter(t => !t.deletedAt && t.type === 'limit' && t.month === month && String(t.categoryId || '') === cat).reduce((a, t) => a + c(t.amount), 0);
+  const spent = cat => txs.filter(t => on(t) && t.kind === 'expense' && !t.billId && String(t.date).slice(0, 7) === month && (!cat || t.categoryId === cat)).reduce((a, t) => a + c(t.amount), 0)
+    + bills.filter(b => on(b) && b.docStatus !== 'void' && String(b.billDate).slice(0, 7) === month && (!cat || b.categoryId === cat)).reduce((a, b) => a + c(b.total), 0);
+  const amt = c(table === 'Bills' ? inc.total : inc.amount);
+  return [String(inc.categoryId || ''), ''].some((cat, i) => (i === 1 || cat) && lim(cat) > 0 && spent(cat) + amt > lim(cat));
+}
+// Approve, reject, or ask a question about an entry that is waiting for OK
+function decide(req, me) {
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(25000)) throw fail('Busy, try again', 'busy');
+  try {
+    const ss = book(), cache = {}, table = req.table;
+    if (MONEY_TABLES.indexOf(table) < 0) throw new Error('Nothing to approve there');
+    const T = readTable(ss, table, cache), r = T.byId[req.id], d = req.decision, text = String(req.text || '').trim().slice(0, 300);
+    if (!r) throw new Error('Not synced yet: sync, then try again');
+    if (d !== 'ask' && !canApprove(settings().approvalMode || 'overBudget', me, r)) throw new Error('You cannot approve your own entry');
+    if (r.status !== 'pending') throw new Error('This was already decided');
+    if (d === 'reject' && !text) throw new Error('Say why it is rejected');
+    if (d === 'ask' && !text) throw new Error('Type the question');
+    const before = Object.assign({}, r), now = new Date().toISOString(), who = me.name || me.email;
+    if (d === 'approve') r.status = 'approved';
+    else if (d === 'reject') { r.status = 'rejected'; r.note = ('Rejected by ' + who + ': ' + text + (r.note ? ' · ' + r.note : '')).slice(0, 2000); }
+    else if (d === 'ask') r.note = ('Question from ' + who + ': ' + text + (r.note ? ' · ' + r.note : '')).slice(0, 2000);
+    else throw new Error('Unknown decision');
+    Object.assign(r, { updatedAt: now, updatedBy: me.email, syncedAt: now });
+    writeRow(ss, table, T, r);
+    if (r.billId) refreshDoc(ss, cache, r.billId);
+    log(ss, me, String(req.device || ''), d === 'ask' ? 'question' : d, table, r.id, { approve: 'Approved ', reject: 'Rejected ', ask: 'Asked about ' }[d] + summary('create', table, r).replace(/^Added /, '') + (text ? ': ' + text : ''), before, r);
+    return { ok: true, row: r };
+  } finally { lock.releaseLock(); }
+}
+const reminded = (old, inc) => String(old.reminderCount || '') !== String(inc.reminderCount || '') && TABLES.Invoices.every(k => k === 'reminderCount' || k === 'lastReminderAt' || String(old[k]) === String(inc[k]));
+// The newest 400 log lines, without the before/after copies
+function readLog(req) {
+  const sh = book().getSheetByName('Log'), last = sh.getLastRow(); if (last < 2) return { ok: true, log: [] };
+  const n = Math.min(400, last - 1), v = sh.getRange(last - n + 1, 1, n, 7).getValues();
+  return { ok: true, log: v.reverse().map(r => ({ at: r[0] instanceof Date ? r[0].toISOString() : String(r[0]), email: r[1], device: r[2], action: r[3], table: r[4], recordId: r[5], summary: r[6] })) };
+}
+// Daily: rows deleted more than 30 days ago are removed for good, with their Drive files
+function purgeDeleted() {
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return 'busy';
+  try {
+    const ss = book(), cut = new Date(Date.now() - 30 * 864e5).toISOString(); let n = 0;
+    WRITABLE.forEach(t => {
+      const T = readTable(ss, t, {}), gone = T.list.filter(r => r.deletedAt && String(r.deletedAt) < cut);
+      gone.sort((a, b) => T.rowNo[b.id] - T.rowNo[a.id]).forEach(r => {
+        [r.fileId, r.pdfFileId].filter(Boolean).forEach(f => { try { DriveApp.getFileById(f).setTrashed(true); } catch (x) {} });
+        ss.getSheetByName(t).deleteRow(T.rowNo[r.id]); n++;
+      });
+    });
+    if (n) log(ss, { email: 'server' }, 'server', 'purge', '', '', 'Removed ' + n + ' entries deleted over 30 days ago', null, null);
+    return 'Purged ' + n;
+  } finally { lock.releaseLock(); }
+}
+
 // Keep only known columns, numbers as numbers with 2 decimals, text trimmed
 function clean(table, row) {
   if (!row || typeof row !== 'object') throw new Error('No row');
@@ -151,13 +232,14 @@ function clean(table, row) {
     if (NUMBERS.indexOf(k) >= 0) { v = Number(v); if (!isFinite(v)) throw new Error(k + ' is not a number'); o[k] = Math.round(v * 100) / 100; }
     else o[k] = String(v).slice(0, 2000);
   });
-  ['date', 'issueDate', 'dueDate', 'billDate', 'nextDate', 'endDate', 'validUntil'].forEach(k => { if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(k + ' must be YYYY-MM-DD'); });
+  ['date', 'issueDate', 'dueDate', 'billDate', 'nextDate', 'endDate', 'validUntil', 'purchaseDate', 'disposalDate', 'startDate'].forEach(k => { if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(k + ' must be YYYY-MM-DD'); });
   if (table === 'Targets' && !/^\d{4}-\d{2}$/.test(o.month)) throw new Error('month must be YYYY-MM');
   return o;
 }
 
 function summary(action, table, r, old) {
   const what = table === 'Transactions' ? (r.kind || 'entry') + ' ' + (r.shop || '') + ' RM ' + Number(r.amount || 0).toFixed(2) : table.replace(/s$/, '') + ' ' + (r.name || r.number || r.id);
+  if (action === 'reminder') return 'Reminder sent for ' + what.trim() + ' (no. ' + r.reminderCount + ')';
   if (action !== 'update' || !old) return { create: 'Added ', delete: 'Deleted ', restore: 'Restored ' }[action] + what.trim();
   const ch = TABLES[table].filter(k => String(old[k]) !== String(r[k]) && k !== 'fileUrl').map(k => k + ': ' + (old[k] === '' ? '—' : old[k]) + ' → ' + (r[k] === '' ? '—' : r[k]));
   return 'Edited ' + what.trim() + (ch.length ? ' (' + ch.join(', ') + ')' : '');
@@ -374,8 +456,75 @@ function postRecurring() {
   } finally { lock.releaseLock(); }
 }
 function installTriggers() {
-  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'postRecurring').forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('postRecurring').timeBased().everyDays(1).atHour(6).inTimezone(TZ).create();
+  const want = { postRecurring: 6, purgeDeleted: 3, dailyDigest: 8 };
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() in want).forEach(t => ScriptApp.deleteTrigger(t));
+  Object.keys(want).forEach(f => ScriptApp.newTrigger(f).timeBased().everyDays(1).atHour(want[f]).inTimezone(TZ).create());
+}
+
+/* ---------------- morning email digest (Settings: digestEmail = on) ---------------- */
+// The lines of the digest; empty when there is nothing to report, and then no email is sent
+function digestLines(d, today) {
+  const c = v => Math.round((Number(v) || 0) * 100), rm = cents => 'RM ' + (cents / 100).toFixed(2), on = r => !r.deletedAt && (r.status || 'approved') === 'approved';
+  const soon = new Date(Date.parse(today + 'T00:00:00Z') + 3 * 864e5).toISOString().slice(0, 10), L = [];
+  d.invoices.filter(i => on(i) && ['sent', 'partPaid'].indexOf(i.docStatus) >= 0 && i.dueDate && i.dueDate < today)
+    .forEach(i => L.push('Overdue invoice ' + i.number + ' · ' + ((d.customers[i.customerId] || {}).name || '') + ' · ' + rm(c(i.total) - c(i.paid)) + ' · due ' + i.dueDate));
+  d.bills.filter(b => on(b) && ['open', 'partPaid'].indexOf(b.docStatus) >= 0 && b.dueDate && b.dueDate <= soon)
+    .forEach(b => L.push((b.dueDate < today ? 'Overdue bill ' : 'Bill due ') + ((d.suppliers[b.supplierId] || {}).name || '') + ' · ' + rm(c(b.total) - c(b.paid)) + ' · due ' + b.dueDate));
+  const w = d.txs.filter(t => !t.deletedAt && t.status === 'pending').length + d.bills.filter(b => !b.deletedAt && b.status === 'pending').length;
+  if (w) L.push(w + ' entr' + (w === 1 ? 'y is' : 'ies are') + ' waiting for OK');
+  return L;
+}
+function dailyDigest() {
+  const s = settings(); if (s.digestEmail !== 'on') return 'off';
+  const ss = book(), cache = {}, byId = t => readTable(ss, t, cache).byId, today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  const L = digestLines({ invoices: readTable(ss, 'Invoices', cache).list, bills: readTable(ss, 'Bills', cache).list, txs: readTable(ss, 'Transactions', cache).list, customers: byId('Customers'), suppliers: byId('Suppliers') }, today);
+  if (!L.length) return 'nothing';
+  const to = members().filter(m => m.active).map(m => m.email).join(',');
+  MailApp.sendEmail(to, (s.businessName || 'Business') + ': ' + L.length + ' thing' + (L.length === 1 ? '' : 's') + ' need you today', L.map(x => '• ' + x).join('\n') + '\n\nOpen the app to act on them.');
+  return 'sent';
+}
+
+/* ---------------- receipt reading: Drive OCR, then parse ---------------- */
+// Needs the Drive API advanced service (Apps Script editor → Services → + → Drive API).
+// Nothing is saved: the fields go back to the phone with an "Auto" tag for the person to check.
+function ocr(req) {
+  if (!/^image\/(jpeg|png|webp)$/.test(req.mime || '')) return { ok: true, fields: {} };
+  if (typeof Drive === 'undefined') throw new Error('Receipt reading is off: add the Drive API service in Apps Script');
+  const blob = Utilities.newBlob(Utilities.base64Decode(req.data), req.mime, 'ocr.jpg');
+  const f = Drive.Files.create ? Drive.Files.create({ name: 'ocr-tmp', mimeType: 'application/vnd.google-apps.document' }, blob, { ocrLanguage: 'en' })
+    : Drive.Files.insert({ title: 'ocr-tmp', mimeType: 'application/vnd.google-apps.document' }, blob, { ocr: true, ocrLanguage: 'en' });   // Drive API v2
+  try { return { ok: true, fields: parseReceipt(DocumentApp.openById(f.id).getBody().getText()) }; }
+  finally { try { DriveApp.getFileById(f.id).setTrashed(true); } catch (x) {} }
+}
+const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, mei: 5, jun: 6, jul: 7, aug: 8, ogo: 8, sep: 9, oct: 10, okt: 10, nov: 11, dec: 12, dis: 12 };
+function parseReceipt(text) {
+  const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean), o = {};
+  const nums = l => (l.match(/\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2}/g) || []).map(x => Number(x.replace(/,/g, '')));
+  const tot = lines.filter(l => /(grand\s*total|total|jumlah|amaun|\bnet\b)/i.test(l) && !/(sub\s*-?\s*total|rounding|pembundaran|change|baki|tax|cukai|sst|gst|qty|item)/i.test(l));
+  const amounts = tot.map(l => nums(l).pop()).filter(v => v > 0);
+  if (amounts.length) o.amount = Math.max.apply(null, amounts);
+  for (const l of lines) {
+    let m = l.match(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})\b/), y, mo, d;
+    if (m) { d = +m[1]; mo = +m[2]; y = +m[3]; }
+    else if ((m = l.match(/\b(\d{1,2})[\s\-]([A-Za-z]{3})[A-Za-z]*[\s\-,]+(\d{2,4})\b/)) && MON[m[2].toLowerCase()]) { d = +m[1]; mo = MON[m[2].toLowerCase()]; y = +m[3]; }
+    else continue;
+    if (y < 100) y += 2000;
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && y >= 2000 && y < 2100) { o.date = y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0'); break; }
+  }
+  o.shop = lines.slice(0, 6).find(l => /[A-Za-z]{3}/.test(l) && !/^(tax\s*invoice|invoice|receipt|resit|official|cash\s*bill)/i.test(l) && !/\b(jalan|jln|lorong|taman|no\.?\s*\d)/i.test(l) && !/^[\d\s\-\/.:()]+$/.test(l) && !/(sdn\.?\s*bhd\.?\s*\()/i.test(l) && !/^(gst|sst|reg|tel|phone)/i.test(l));
+  if (o.shop) o.shop = o.shop.slice(0, 60); else delete o.shop;
+  return o;
+}
+function testParseReceipt() {
+  const a = (c, m) => { if (!c) throw new Error('FAIL: ' + m); };
+  let r = parseReceipt('TAX INVOICE\nKEDAI RUNCIT AH SENG\nNo 12, Jalan Besar\n03/12/2026 14:22\nMilo 1kg   18.90\nSUBTOTAL 37.80\nROUNDING -0.00\nTOTAL 37.80\nCASH 50.00\nCHANGE 12.20');
+  a(r.amount === 37.8 && r.date === '2026-12-03' && r.shop === 'KEDAI RUNCIT AH SENG', 'receipt 1 ' + JSON.stringify(r));
+  r = parseReceipt('Petronas Jalan Ampang\nPETRONAS DAGANGAN BHD\n05-11-26\nRON95 30.00L\nJUMLAH RM 1,234.50\nBAKI 0.00');
+  a(r.amount === 1234.5 && r.date === '2026-11-05' && r.shop === 'PETRONAS DAGANGAN BHD', 'receipt 2 ' + JSON.stringify(r));
+  r = parseReceipt('Cafe Kopi Kita\n7 Dec 2026\nLatte 12.00\nSub-total 24.00\nSST 6% 1.44\nGrand Total 25.44');
+  a(r.amount === 25.44 && r.date === '2026-12-07' && r.shop === 'Cafe Kopi Kita', 'receipt 3 ' + JSON.stringify(r));
+  a(!parseReceipt('blurry ###').amount && !parseReceipt('').date, 'bad photo leaves fields blank');
+  return 'Receipt tests passed';
 }
 
 /* ---------------- run once from the editor ---------------- */
@@ -396,11 +545,13 @@ function setup() {
   const st = ss.getSheetByName('Settings');
   if (st.getLastRow() < 2) [['businessName', 'My Business'], ['invoicePrefix', 'INV-'], ['nextInvoiceNo', 1], ['defaultTerms', 14], ['approvalMode', 'partnerNeedsOwner'], ['taxRate', ''], ['digestEmail', 'off'], ['theme', 'dark']].forEach(r => st.appendRow(r));
   const have = settings();   // keys added in later phases, without touching ones already set
-  [['quotePrefix', 'QUO-'], ['nextQuoteNo', 1], ['businessType', 'sole'], ['fyEnd', '12-31']].forEach(r => { if (!(r[0] in have)) st.appendRow(r); });
+  if (have.approvalMode === 'partnerNeedsOwner' && !('framework' in have)) setSetting('approvalMode', 'overBudget');   // the rule you chose: only over-budget spend needs OK
+  [['quotePrefix', 'QUO-'], ['nextQuoteNo', 1], ['businessType', 'sole'], ['fyEnd', '12-31'], ['framework', 'mpers'], ['eclRates', '0,1,5,20,50'], ['transitionDate', '']].forEach(r => { if (!(r[0] in have)) st.appendRow(r); });
   const m = ss.getSheetByName('Members');
   if (m.getLastRow() < 2) m.appendRow([Session.getEffectiveUser().getEmail(), 'Owner', 'owner', true]);
   ['Receipts', 'Invoices', 'Bills', 'Branding'].forEach(n => { const r = DriveApp.getFolderById(prop('ROOT_FOLDER_ID')); if (!r.getFoldersByName(n).hasNext()) r.createFolder(n); });
   UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo', { muteHttpExceptions: true });   // asks for the "connect to an external service" permission now
+  DocumentApp.getActiveDocument; MailApp.getRemainingDailyQuota();   // asks for the Docs (receipt reading) and email permissions now
   installTriggers();
   return 'Setup done';
 }
@@ -434,5 +585,23 @@ function testCore() {
   a(addPeriod('2026-01-31', 'monthly', 31) === '2026-02-28' && addPeriod('2026-02-28', 'monthly', 31) === '2026-03-31', 'month end kept');
   a(addPeriod('2026-12-15', 'monthly') === '2027-01-15' && addPeriod('2026-12-29', 'weekly') === '2027-01-05' && addPeriod('2024-02-29', 'yearly', 29) === '2025-02-28', 'periods');
   a(billState({ total: 100 }, [{ amount: 60 }]).docStatus === 'partPaid' && billState({ total: 100 }, [{ amount: 60 }, { amount: 40 }]).docStatus === 'paid' && billState({ total: 100 }, []).docStatus === 'open', 'bill status');
+  const own = { email: 'o@x', role: 'owner' }, par = { email: 'w@x', role: 'partner' }, yes = () => true, no = () => false;
+  a(statusFor('overBudget', par, 'Transactions', { kind: 'expense', amount: 5 }, null, yes) === 'pending' && statusFor('overBudget', par, 'Transactions', { amount: 5 }, null, no) === 'approved', 'partner over budget waits');
+  a(statusFor('overBudget', own, 'Transactions', { amount: 5 }, null, yes) === 'approved' && statusFor('off', par, 'Bills', {}, null, yes) === 'approved', 'owner and off mode pass');
+  a(statusFor('partnerNeedsOwner', par, 'Bills', { total: 1 }, null, no) === 'pending' && statusFor('eachOther', own, 'Transactions', { amount: 1 }, null, no) === 'pending', 'other modes');
+  a(statusFor('partnerNeedsOwner', par, 'Transactions', { amount: 1, note: 'x' }, { amount: 1, status: 'approved' }, no) === 'approved', 'note edit keeps status');
+  a(statusFor('partnerNeedsOwner', par, 'Customers', {}, null, no) === 'approved', 'lists need no OK');
+  a(canApprove('eachOther', own, { createdBy: 'o@x' }) === false && canApprove('overBudget', par, {}) === false && canApprove('overBudget', own, {}) === true, 'who approves');
+  const TG = [{ type: 'limit', month: '2026-12', categoryId: 'rent', amount: 100 }, { type: 'limit', month: '2026-12', categoryId: '', amount: 500 }];
+  const TX = [{ id: 't1', kind: 'expense', amount: 60, date: '2026-12-01', categoryId: 'rent' }, { id: 't2', kind: 'expense', amount: 60, date: '2026-12-01', categoryId: 'rent', status: 'rejected' }];
+  a(!overBudget(TG, TX, [], 'Transactions', { id: 'n', kind: 'expense', amount: 40, date: '2026-12-09', categoryId: 'rent' }), 'exactly at budget is fine');
+  a(overBudget(TG, TX, [], 'Transactions', { id: 'n', kind: 'expense', amount: 40.01, date: '2026-12-09', categoryId: 'rent' }), 'one sen over');
+  a(overBudget(TG, TX, [], 'Bills', { id: 'n', total: 441, billDate: '2026-12-09', categoryId: 'food' }) && !overBudget(TG, TX, [], 'Transactions', { id: 'n', kind: 'expense', amount: 999, date: '2027-01-01' }), 'overall cap; no budget no limit');
+  a(!overBudget(TG, TX, [], 'Transactions', { id: 't1', kind: 'expense', amount: 100, date: '2026-12-01', categoryId: 'rent' }), 'editing itself is not counted twice');
+  const DG = digestLines({ invoices: [{ number: 'INV-1', customerId: 'c', docStatus: 'sent', total: 100, paid: 40, dueDate: '2026-12-01' }, { number: 'INV-2', docStatus: 'paid', total: 5, dueDate: '2026-12-01' }],
+    bills: [{ supplierId: 's', docStatus: 'open', total: 50, dueDate: '2026-12-12' }, { docStatus: 'open', total: 9, dueDate: '2026-12-30' }], txs: [{ status: 'pending' }], customers: { c: { name: 'Cust' } }, suppliers: { s: { name: 'Sup' } } }, '2026-12-09');
+  a(DG.length === 3 && /INV-1 · Cust · RM 60.00/.test(DG[0]) && /Bill due Sup/.test(DG[1]) && /1 entry is waiting/.test(DG[2]), 'digest ' + DG.join(' | '));
+  a(digestLines({ invoices: [], bills: [], txs: [], customers: {}, suppliers: {} }, '2026-12-09').length === 0, 'no digest when nothing due');
+  testParseReceipt();
   return 'All core tests passed';
 }
