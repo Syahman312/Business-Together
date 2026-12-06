@@ -39,6 +39,7 @@ main{padding:4px 16px calc(100px + env(safe-area-inset-bottom));max-width:1200px
 .tabbar svg{width:22px;height:22px}
 .plus{width:56px;height:56px;border-radius:999px;border:0;background:var(--lime);color:var(--on-lime);display:grid;place-items:center;margin-top:-22px;box-shadow:0 6px 20px #0006}
 .plus svg{width:28px;height:28px}
+@media (max-width:767px){header.multi #title{display:none}header.multi #bizbtn{flex:1;max-width:none!important;justify-content:flex-start;font-size:15px;font-weight:800}}
 @media (min-width:768px){
   .tabbar{display:none}
   .topnav{display:flex;gap:6px;background:var(--card);padding:5px;border-radius:999px}
@@ -153,6 +154,7 @@ button.hrow{cursor:pointer}button.hrow:hover,button.hrow:focus-visible{backgroun
 <div id="app" class="hide">
   <header>
     <h1 id="title">Home</h1>
+    <button id="bizbtn" class="pill p-grey syncpill hide" style="max-width:36vw;overflow:hidden;text-overflow:ellipsis" data-act="bizmenu" aria-label="Switch business"></button>
     <nav class="topnav" aria-label="Main">
       <a href="#home">Dashboard</a><a href="#sales">Sales</a><a href="#expenses">Expenses</a><a href="#reports">Reports</a>
     </nav>
@@ -459,11 +461,48 @@ const money = v => { const s = fmt(v), i = s.lastIndexOf('.'); return `<span cla
 const device = () => { const u = navigator.userAgent; return /iPad|Macintosh/.test(u) && navigator.maxTouchPoints > 1 ? 'iPad' : /iPhone/.test(u) ? 'iPhone' : /Android/.test(u) ? 'Android' : 'PC'; };
 function toast(msg) { document.querySelectorAll('.toast').forEach(x => x.remove()); const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = msg; document.body.append(t); setTimeout(() => t.remove(), 3200); }
 
+/* ================= more than one business: each has its own Sheet + Apps Script link, and its own copy on this device ================= */
+// only Apps Script links: the sign-in token is sent there, so no other site may be added
+const BIZ_URL = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+const bizExtra = () => { try { return JSON.parse(localStorage.getItem('bt_biz') || '[]').filter(b => b && b.id && BIZ_URL.test(b.url)); } catch (e) { return []; } };
+const bizList = () => [{ id: '', name: localStorage.getItem('bt_biz0') || 'Main business', url: CONFIG.API_URL }].concat(bizExtra());
+const curBiz = () => bizList().find(b => b.id === (localStorage.getItem('bt_cur') || '')) || bizList()[0];
+const dbName = id => 'business-tracker' + (id ? '-' + id : '');
+CONFIG.API_URL = curBiz().url;
+function nameBiz(n) { const c = curBiz(); if (!n || n === 'My Business' || c.name === n) return; if (!c.id) return localStorage.setItem('bt_biz0', n); localStorage.setItem('bt_biz', JSON.stringify(bizExtra().map(b => b.id === c.id ? Object.assign(b, { name: n }) : b))); }
+const switchBiz = id => { localStorage.setItem('bt_cur', id); location.hash = 'home'; location.reload(); };
+function bizMenu() {
+  const c = curBiz();
+  openDlg(`<h3 id="dlgtitle">Businesses</h3><p class="muted" style="font-size:13px">Each business has its own Google Sheet, members and reports. Changes not yet synced stay with their business.</p><div class="menu">
+    ${bizList().map(b => `<button data-act="usebiz" data-id="${esc(b.id)}" ${b.id === c.id ? 'aria-current="true"' : ''}><span class="grow">${esc(b.name)}</span>${b.id === c.id ? '<span class="pill p-lime">Open</span>' : ''}</button>`).join('')}
+    <button data-act="addbiz">+ Add a business</button></div>
+    ${c.id ? '<button class="btn danger" style="margin-top:14px" data-act="delbiz">Remove ' + esc(c.name) + ' from this device</button>' : ''}
+    <div class="row" style="margin-top:14px"><span class="grow"></span><button class="btn" data-act="close">Close</button></div>`);
+}
+function bizForm() {
+  openDlg(`<form id="bizform"><h3 id="dlgtitle">Add a business</h3><p class="muted" style="font-size:13px">First make its own Sheet and Apps Script, the same steps as the first one (README: "Another business"). Then paste its /exec link here.</p>
+    <label for="bz-n">Business name</label><input id="bz-n" name="name" required maxlength="80">
+    <label for="bz-u">Apps Script /exec link</label><input id="bz-u" name="url" required inputmode="url" placeholder="https://script.google.com/macros/s/…/exec">
+    <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Add and open</button></div></form>`);
+}
+function saveBiz(form) {
+  const name = form.elements.name.value.trim(), url = form.elements.url.value.trim();
+  if (!BIZ_URL.test(url)) return toast('That is not an Apps Script /exec link');
+  if (bizList().some(b => b.url === url)) return toast('That business is already added');
+  const id = uuid().replace(/-/g, '').slice(0, 12);
+  localStorage.setItem('bt_biz', JSON.stringify(bizExtra().concat([{ id, name, url }]))); switchBiz(id);
+}
+async function delBiz() {
+  const c = curBiz(); if (!c.id) return;
+  if (!confirm('Remove ' + c.name + ' from this device? Its Google Sheet is not touched' + (S.outbox.length ? ', but ' + S.outbox.length + ' change(s) not synced yet will be lost' : '') + '.')) return;
+  localStorage.setItem('bt_biz', JSON.stringify(bizExtra().filter(b => b.id !== c.id))); idb.close(); indexedDB.deleteDatabase(dbName(c.id)); switchBiz('');
+}
+
 /* ================= IndexedDB ================= */
 let idb;
 function openDB() {
   return new Promise((ok, no) => {
-    const r = indexedDB.open('business-tracker', 1);
+    const r = indexedDB.open(dbName(curBiz().id), 1);
     r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('rows', { keyPath: 'k' }); d.createObjectStore('outbox', { keyPath: 'n', autoIncrement: true }); d.createObjectStore('meta', { keyPath: 'k' }); };
     r.onsuccess = () => ok(idb = r.result); r.onerror = () => no(r.error);
   });
@@ -532,7 +571,7 @@ function freshToken() {
   if (!gisReady()) return Promise.resolve(null);
   return new Promise(ok => { tokenWaiters.push(ok); google.accounts.id.prompt(); setTimeout(() => { tokenWaiters = tokenWaiters.filter(f => f !== ok); ok(null); }, 8000); });
 }
-async function localWipe() { if (idb) await Promise.all(['rows', 'outbox', 'meta'].map(n => tx(n, 'readwrite', s => s.clear()))); localStorage.removeItem('bt_session'); }
+async function localWipe() { if (idb) await Promise.all(['rows', 'outbox', 'meta'].map(n => tx(n, 'readwrite', s => s.clear()))); bizList().filter(b => b.id !== curBiz().id).forEach(b => indexedDB.deleteDatabase(dbName(b.id))); localStorage.removeItem('bt_session'); }
 async function signOut() {
   if (S.outbox.length && !confirm(S.outbox.length + ' change(s) are not synced yet and will be lost. Sign out anyway?')) return;
   try { google.accounts.id.disableAutoSelect(); } catch (e) {}
@@ -594,6 +633,7 @@ async function doSync() {
     S.sync.state = 'ok'; S.sync.error = ''; S.sync.fails = 0;
   } catch (e) {
     S.outbox.forEach(o => delete o.sending);
+    if (e.code === 'not_member' && curBiz().id) { alert(e.message + '\n\nAsk that business\'s owner to add you to its Members tab. Going back to ' + bizList()[0].name + '.'); return switchBiz(''); }
     if (e.code === 'not_member') { await localWipe(); return showSignin(e.message); }
     S.sync.state = navigator.onLine ? 'error' : 'offline';
     S.sync.error = e.code === 'auth' ? 'Sign-in expired — tap to sign in again' : e.message;
@@ -631,6 +671,7 @@ function render() {
   $('#title').textContent = v === 'home' ? (innerWidth >= 768 ? 'Dashboard' : 'Home') : VIEWS[v];
   document.querySelectorAll('.tabbar a, .topnav a').forEach(a => a.getAttribute('href') === '#' + v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   $('#avatars').innerHTML = S.members.map(m => av(m.email)).join('');
+  nameBiz(S.settings.businessName); const bb = $('#bizbtn'); bb.classList.toggle('hide', bizList().length < 2); bb.textContent = curBiz().name + ' ▾'; document.querySelector('header').classList.toggle('multi', bizList().length > 1);
   CH = []; hideTip();
   const vk = [v, S.salesTab, S.expTab, S.repTab].join('/'); $('#view').classList.toggle('anim', vk !== S.vk); S.vk = vk;   // animate only when the screen changes, not on each sync
   $('#view').innerHTML = ({ home: viewHome, sales: viewSales, expenses: viewExpensesTabs, reports: viewReports, settings: viewSettings, alerts: viewAlerts, log: viewLog, close: viewClose, bank: viewBank })[v]();
@@ -644,7 +685,8 @@ let CH = [];
 const mon = m => new Date(m + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'short' });
 const attr = s => esc(s).replace(/"/g, '&quot;');
 // spec: { kind:'bars'|'line', label, h, ... } → a box the chart is drawn into after render
-function chart(spec) { CH.push(spec); return `<div class="chart" data-ch="${CH.length - 1}" style="height:${spec.h || 180}px" role="group" aria-label="${attr(spec.label)}"></div>`; }
+function chart(spec) { if (![].concat(spec.v || [], ...(spec.bars || []).map(b => b.v), spec.line ? spec.line.v : []).some(Boolean)) return '<p class="empty">No numbers yet for this chart.</p>';
+  CH.push(spec); return `<div class="chart" data-ch="${CH.length - 1}" style="height:${spec.h || 180}px" role="group" aria-label="${attr(spec.label)}"></div>`; }
 const legend = items => `<div class="legend">${items.map(([n, c, line]) => `<span><i class="${line ? 'ln' : ''}" style="background:var(--${c})"></i>${esc(n)}</span>`).join('')}</div>`;
 // a bar whose data end is rounded and whose base sits flat on the zero line
 function barPath(x, w, y0, y1) { const h = Math.abs(y1 - y0), r = Math.min(4, w / 2, h), up = y1 < y0;
@@ -768,7 +810,8 @@ function viewSettings() {
     <p class="muted" style="font-size:13px">Last synced: ${esc(ago(S.sync.last))} · ${S.outbox.length} change(s) waiting${S.sync.error ? `<br><span class="neg">${esc(S.sync.error)}</span>` : ''}</p>
     <p style="font-size:13px">${CONFIG.API_URL ? '✓ Google Sheet &amp; Drive connected' : '<span class="neg">Not connected: API_URL missing in index.html</span>'}</p>
     ${S.sync.error && /sign/i.test(S.sync.error) ? '<button class="btn" data-act="resign">Sign in again</button>' : ''}</section>
-  <section class="card"><h2>Business profile</h2><p style="margin:0 0 10px"><b>${esc(S.settings.businessName || 'Not set')}</b><br><span class="muted" style="font-size:13px">${esc(BTYPES[S.settings.businessType] || '')}${S.settings.fyEnd ? ' · year ends ' + esc(S.settings.fyEnd) : ''}</span></p><button class="btn" data-act="profile">${S.me && S.me.role !== 'owner' ? 'View' : 'Edit'} profile</button></section>
+  <section class="card"><h2>Business profile</h2><p style="margin:0 0 10px"><b>${esc(S.settings.businessName || 'Not set')}</b><br><span class="muted" style="font-size:13px">${esc([BTYPES[S.settings.businessType], NATURES[S.settings.nature]].filter(Boolean).join(' · '))}${S.settings.fyEnd ? ' · year ends ' + esc(S.settings.fyEnd) : ''}</span></p><button class="btn" data-act="profile">${S.me && S.me.role !== 'owner' ? 'View' : 'Edit'} profile</button></section>
+  <section class="card"><h2>Businesses</h2><p style="margin:0 0 10px"><b>${esc(curBiz().name)}</b> is open<br><span class="muted" style="font-size:13px">${bizList().length} on this device</span></p><button class="btn" data-act="bizmenu">Switch or add</button></section>
   <section class="card"><h2>Shared with</h2><ul class="list">${S.members.map(m => `<li>${av(m.email)}<span class="grow">${esc(m.name)}<br><span class="muted" style="font-size:13px">${esc(m.email)}</span></span><span class="pill ${m.role === 'owner' ? 'p-lime' : 'p-lav'}">${m.role}</span></li>`).join('') || '<li class="muted">Members show after the first sync.</li>'}</ul>
     <p class="muted" style="font-size:13px">To invite: add a row to the Members tab of the Sheet.</p></section>
   <section class="card"><div class="row spread"><h2>Accounts</h2><button class="btn" data-act="acct">+ Add</button></div><ul class="list">${A.map(a => `<li><button class="item" data-acct="${a.id}"><span class="grow"><b>${esc(a.name)}</b><br><span class="muted" style="font-size:13px">${esc(a.type)}</span></span>${money(balance(a, txs()))}</button></li>`).join('') || '<li class="muted">No accounts yet.</li>'}</ul></section>
@@ -1096,16 +1139,17 @@ function itemForm(id) {
     <input type="hidden" name="id" value="${esc(id || '')}">
     <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delitem">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
-const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['ssmNo', 'SSM registration no.'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
+const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['nature', 'Nature of business'], ['ssmNo', 'SSM registration no.'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
   ['bankDetails', 'Bank details on invoices'], ['invoicePrefix', 'Invoice prefix'], ['quotePrefix', 'Quotation prefix'], ['defaultTerms', 'Default payment terms (days)'], ['invoiceNote', 'Note at the bottom of invoices'],
   ['fyEnd', 'Financial year end (MM-DD)'], ['tin', 'TIN (e-Invoice)'], ['msic', 'MSIC code (e-Invoice)'], ['sstNo', 'SST registration no.'],
   ['#', 'Approvals and reports'], ['approvalMode', 'Approvals'], ['framework', 'Reporting standard'], ['eclRates', 'MFRS expected credit loss % (not due, 1–30, 31–60, 61–90, over 90 days)'], ['transitionDate', 'MFRS transition date (optional)'],
   ['taxRate', 'Tax set-aside rate % (estimate; ask your tax agent)'],
   ['#', 'Reminders'], ['digestEmail', 'Morning email (8am, only when something is due)'], ['waTemplateFriendly', 'WhatsApp reminder · friendly'], ['waTemplateFirm', 'WhatsApp reminder · firm'], ['waTemplateFinal', 'WhatsApp reminder · final']];
 const BTYPES = { sole: 'Sole proprietor', partnership: 'Partnership', sdnbhd: 'Sdn Bhd' };
+const NATURES = { '': '— choose —', retail: 'Retail shop', online: 'Online selling', fnb: 'Food and drink', catering: 'Catering and bakery', services: 'Services', professional: 'Professional (consulting, design, IT)', beauty: 'Beauty and wellness', education: 'Education and tuition', trading: 'Trading and wholesale', manufacturing: 'Manufacturing', construction: 'Construction and renovation', transport: 'Transport and delivery', agriculture: 'Agriculture', property: 'Property and rental', other: 'Other' };
 function profileForm() {
   const v = S.settings, ro = S.me && S.me.role !== 'owner';
-  const SEL = { businessType: BTYPES, approvalMode: MODES, framework: { mpers: 'MPERS (start here)', mfrs: 'MFRS' }, digestEmail: { off: 'Off', on: 'On' } };
+  const SEL = { businessType: BTYPES, nature: NATURES, approvalMode: MODES, framework: { mpers: 'MPERS (start here)', mfrs: 'MFRS' }, digestEmail: { off: 'Off', on: 'On' } };
   const DEF = { waTemplateFriendly: TPL.friendly, waTemplateFirm: TPL.firm, waTemplateFinal: TPL.final, eclRates: '0,1,5,20,50', approvalMode: 'overBudget', framework: 'mpers', digestEmail: 'off' };
   const val = k => v[k] || DEF[k] || '';
   const field = ([k, l]) => k === '#' ? `<h4 style="margin:22px 0 0">${l}</h4>` : SEL[k] ? `<label for="s-${k}">${l}</label><select id="s-${k}" name="${k}" ${ro ? 'disabled' : ''}>${Object.entries(SEL[k]).map(([a, b]) => `<option value="${a}" ${val(k) === a ? 'selected' : ''}>${b}</option>`).join('')}</select>`
@@ -1316,6 +1360,7 @@ Object.assign(ACT, {
   rec: id => recForm(id), delrec: (_, b) => softDelete('Recurring', b.closest('form').elements.id.value, 'recurring item'),
   supp: id => partyForm('Suppliers', id), delsupp: (_, b) => softDelete('Suppliers', b.closest('form').elements.id.value, 'supplier'),
   budyear: () => budgetYearForm(),
+  bizmenu: () => bizMenu(), usebiz: id => id === curBiz().id ? dlg.close() : switchBiz(id), addbiz: () => bizForm(), delbiz: () => delBiz(),
   setmonth: id => { S.month = id; render(); }, expcat: id => { S.expCat = id === '*' || S.expCat === id ? null : id; render(); },
   gocat: id => { S.month = monthOf(todayMY()); S.expTab = 'expenses'; S.expCat = id; location.hash = 'expenses'; render(); },
   gorep: id => { const [t, k, ref] = id.split('|'); Object.assign(S, { repTab: t, repKind: k, repRef: ref }); location.hash = 'reports'; render(); }, gobills: () => { S.expTab = 'bills'; location.hash = 'expenses'; render(); }, gobudget: () => { S.expTab = 'budget'; location.hash = 'expenses'; render(); }, budcat: id => budgetYearForm(id || ''),
@@ -1456,7 +1501,7 @@ function repNotes(D, fw, p, q, a, b) {
   const buckets = [0, 1, 2, 3, 4].map(i => ow.ar.filter(x => bucketOf(x.late) === i).reduce((t, x) => t + x.bal, 0)), rates = String(s.eclRates || '0,1,5,20,50').split(',');
   const assets = D.assets.filter(live).filter(x => x.purchaseDate && x.purchaseDate <= p.to);
   let h = `<h2 style="margin:18px 0 8px">Notes to the financial statements</h2>`;
-  h += n(1, 'General information', `<p>${esc(s.businessName || 'The business')} is a ${esc((BTYPES[s.businessType] || 'business').toLowerCase())} in Malaysia${s.ssmNo ? ', registration no. ' + esc(s.ssmNo) : ''}${s.address ? ', of ' + esc(s.address.replace(/\n/g, ', ')) : ''}. The financial year ends on ${esc(s.fyEnd || '12-31')} (MM-DD).</p>`);
+  h += n(1, 'General information', `<p>${esc(s.businessName || 'The business')} is a ${esc((BTYPES[s.businessType] || 'business').toLowerCase())} in Malaysia${s.nature && NATURES[s.nature] && s.nature !== 'other' ? ', in ' + esc(NATURES[s.nature].toLowerCase()) : ''}${s.ssmNo ? ', registration no. ' + esc(s.ssmNo) : ''}${s.address ? ', of ' + esc(s.address.replace(/\n/g, ', ')) : ''}. The financial year ends on ${esc(s.fyEnd || '12-31')} (MM-DD).</p>`);
   h += n(2, 'Basis of preparation', mf ? `<p>These special purpose financial statements are prepared on the accrual basis in line with Malaysian Financial Reporting Standards (MFRS) issued by the Malaysian Accounting Standards Board, in particular MFRS 101, 107, 9, 15, 116 and 16. They are unaudited and in Ringgit Malaysia.</p>`
     : `<p>These special purpose financial statements are prepared on the accrual basis in line with the Malaysian Private Entities Reporting Standard (MPERS) issued by the Malaysian Accounting Standards Board. They are unaudited and in Ringgit Malaysia.</p>`);
   h += n(3, 'Accounting policies', `<ul><li>Revenue is recognised when an invoice is issued; payments received only move cash and receivables.</li><li>Expenses and supplier bills are recognised on their date; bill payments only move cash and payables.</li>
@@ -1864,6 +1909,7 @@ document.addEventListener('submit', async e => {
   if (which === 'docform') return saveDoc(f, (e.submitter && e.submitter.value) || 'sent');
   if (which === 'payform') return savePay(f);
   if (which === 'profform') return saveProfile(f);
+  if (which === 'bizform') return saveBiz(f);
   if (which === 'billform') return saveBill(f);
   if (which === 'bpayform') return saveBillPay(f);
   if (which === 'budform') return saveBudget(f);

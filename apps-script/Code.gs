@@ -7,7 +7,7 @@
 // Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-10.1';
+const VERSION = '2026-12-11.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -34,7 +34,7 @@ const PLAIN = { Members: ['email', 'name', 'role', 'active', 'share'], Log: ['at
 // Tables the app may write in this phase. Later phases add to this list.
 const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes'];
 // Settings keys anyone signed in may read; only the owner may change them
-const PROFILE = ['businessName', 'businessType', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
+const PROFILE = ['businessName', 'businessType', 'nature', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
   'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal', 'taxRate'];
 const NUMBERS = ['openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay', 'cost', 'lifeMonths', 'residual', 'disposalAmount', 'monthlyPayment', 'rate'];
 const cols = t => COMMON.concat(TABLES[t]);

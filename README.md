@@ -34,6 +34,19 @@ Extra for phases 7–8 (all optional):
 - **Ledger link:** Script Properties → add `LEDGER_URL` (Ledger's `/exec` link), `LEDGER_KEY` (the `KEY` at the top of Ledger's script; it must not be `''`), `LEDGER_ACCOUNT` (the name of the Ledger account your drawings go into, e.g. `Maybank`) and, if you like, `LEDGER_CATEGORY` (a Ledger category name). Only the owner's own capital in and drawings are sent, with fixed ids `biz-<id>`; edits update them and deletes remove them. It runs at each sync and again at 7am. Settings → Ledger link shows the last result.
 - **Dashboard tile:** Script Properties → `SUMMARY_KEY` (any long random text). Then `GET <exec URL>?action=summary&key=<SUMMARY_KEY>` returns `{ cash, toCollect, overdueCount, overdueAmount, pendingApprovals, salesGoalPct, lastSync }`. The Dashboard repo is not in this project, so its tile is not built here.
 
+### Another business
+
+Each business has its own Google Sheet, Drive folder, members and reports, so nothing mixes.
+
+1. Make a new empty Google Sheet and a new Drive folder for it. In the Sheet: Extensions → Apps Script → paste `Code.gs` (as in Setup).
+2. In that Apps Script, set the Script Properties again: `SHEET_ID` (the new Sheet), `ROOT_FOLDER_ID` (a new Drive folder), and `OAUTH_CLIENT_ID` (the same client ID as before). Run `setup()`, then Deploy → New deployment → Web app (Execute as **Me**, access **Anyone**).
+3. Add your partner to the new `Members` tab if they work in this business too.
+4. In the app: Settings → Businesses → Switch or add → **+ Add a business**. Paste the new `/exec` link. Only `https://script.google.com/macros/s/…/exec` links are accepted.
+
+When there is more than one business, a button by the title shows which one is open; tap it to switch. Each business keeps its own copy on the device, and its unsynced changes wait until you open it again. The Ledger link and the summary key are set per business in that business's Script Properties.
+
+**Nature of business** (Business profile) needs the server update for this version (`2026-12-11.1`): paste the new `Code.gs`, Deploy → New version. Until then that field does not save.
+
 ### How the reports count
 
 - Only approved, not deleted entries count. Waiting or rejected ones are left out.
