@@ -1,7 +1,8 @@
 // BUSINESS TRACKER — Apps Script backend (phase 1: core).
 // Phase 2 adds sales: customers, items, invoices, quotations, payments, invoice PDFs.
+// Phase 3 adds suppliers, bills, recurring entries (posted by a daily trigger) and budgets.
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-07.1';
+const VERSION = '2026-12-08.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -17,17 +18,17 @@ const TABLES = {
   Invoices: ['number', 'customerId', 'issueDate', 'dueDate', 'subtotal', 'discount', 'total', 'paid', 'docStatus', 'pdfFileId', 'lastReminderAt', 'reminderCount'],
   InvoiceLines: ['invoiceId', 'itemId', 'description', 'qty', 'unitPrice', 'amount'],   // invoiceId may also be a quote's id
   Quotes: ['number', 'customerId', 'issueDate', 'dueDate', 'validUntil', 'subtotal', 'discount', 'total', 'docStatus', 'convertedInvoiceId'],
-  Bills: ['number', 'supplierId', 'billDate', 'dueDate', 'total', 'paid', 'docStatus', 'fileId'],
-  Recurring: ['name', 'kind', 'amount', 'accountId', 'categoryId', 'frequency', 'nextDate', 'endDate'],
+  Bills: ['number', 'supplierId', 'billDate', 'dueDate', 'total', 'paid', 'docStatus', 'fileId', 'categoryId', 'note', 'fileUrl'],
+  Recurring: ['name', 'kind', 'amount', 'accountId', 'categoryId', 'frequency', 'nextDate', 'endDate', 'anchorDay'],   // anchorDay: day of month to keep, e.g. 31 → 30 Apr, 31 May
   Targets: ['month', 'type', 'categoryId', 'amount'],
   Closes: ['month', 'checklist', 'lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'],
 };
 const PLAIN = { Members: ['email', 'name', 'role', 'active'], Log: ['at', 'email', 'device', 'action', 'table', 'recordId', 'summary', 'before', 'after'], Settings: ['key', 'value'] };
 // Tables the app may write in this phase. Later phases add to this list.
-const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes'];
+const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets'];
 // Settings keys anyone signed in may read; only the owner may change them
 const PROFILE = ['businessName', 'businessType', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd'];
-const NUMBERS = ['openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount'];
+const NUMBERS = ['openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay'];
 const cols = t => COMMON.concat(TABLES[t]);
 
 /* ---------------- entry points ---------------- */
@@ -150,7 +151,8 @@ function clean(table, row) {
     if (NUMBERS.indexOf(k) >= 0) { v = Number(v); if (!isFinite(v)) throw new Error(k + ' is not a number'); o[k] = Math.round(v * 100) / 100; }
     else o[k] = String(v).slice(0, 2000);
   });
-  ['date', 'issueDate', 'dueDate', 'billDate'].forEach(k => { if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(k + ' must be YYYY-MM-DD'); });
+  ['date', 'issueDate', 'dueDate', 'billDate', 'nextDate', 'endDate', 'validUntil'].forEach(k => { if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(k + ' must be YYYY-MM-DD'); });
+  if (table === 'Targets' && !/^\d{4}-\d{2}$/.test(o.month)) throw new Error('month must be YYYY-MM');
   return o;
 }
 
@@ -195,8 +197,9 @@ function upload(req, me) {
   if (!/^(image\/(jpeg|png|webp|heic)|application\/pdf)$/.test(req.mime || '')) throw new Error('Only photos and PDFs can be uploaded');
   if (!req.data || req.data.length > 14 * 1024 * 1024) throw new Error('File is too big (max 10 MB)');
   const ext = req.mime === 'application/pdf' ? 'pdf' : req.mime.split('/')[1].replace('jpeg', 'jpg');
-  const blob = Utilities.newBlob(Utilities.base64Decode(req.data), req.mime, receiptName(req.date, req.shop, req.amount, ext));
-  const f = monthFolder('Receipts', req.date).createFile(blob);
+  const bill = req.kind === 'bill', name = bill ? billName(req.date, req.shop, ext) : receiptName(req.date, req.shop, req.amount, ext);
+  const blob = Utilities.newBlob(Utilities.base64Decode(req.data), req.mime, name);
+  const f = monthFolder(bill ? 'Bills' : 'Receipts', req.date).createFile(blob);
   f.setDescription('Uploaded by ' + me.email);
   return { fileId: f.getId(), url: f.getUrl() };
 }
@@ -205,6 +208,8 @@ function receiptName(date, shop, amount, ext) {
   const s = String(shop || 'Receipt').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '') .slice(0, 40) || 'Receipt';
   return d + '_' + s + '_' + (Number(amount) || 0).toFixed(2) + '.' + ext;
 }
+// BILL_SupplierY_2026-12-12.pdf
+function billName(date, shop, ext) { return 'BILL_' + receiptName(date, shop, 0, ext).replace(/^(\d{4}-\d{2}-\d{2})_(.*)_0\.00(\.\w+)$/, '$2_$1$3'); }
 function monthFolder(kind, date) {
   const root = DriveApp.getFolderById(prop('ROOT_FOLDER_ID'));
   const sub = (p, n) => { const it = p.getFoldersByName(n); return it.hasNext() ? it.next() : p.createFolder(n); };
@@ -227,6 +232,8 @@ function docOf(c, touched) {
   if (c.table === 'Invoices' || c.table === 'Quotes') touched[r.id] = 1;
   if (c.table === 'InvoiceLines' && r.invoiceId) touched[r.invoiceId] = 1;
   if (c.table === 'Transactions' && r.invoiceId) touched[r.invoiceId] = 1;
+  if (c.table === 'Bills') touched[r.id] = 1;
+  if (c.table === 'Transactions' && r.billId) touched[r.billId] = 1;
 }
 // Totals and status come from the lines and payments, never from what a phone sent,
 // so two phones recording payments offline still add up.
@@ -239,16 +246,32 @@ function docState(doc, lines, payments, isQuote) {
   o.docStatus = doc.docStatus === 'draft' || doc.docStatus === 'void' ? doc.docStatus : total > 0 && paid >= total ? 'paid' : paid > 0 ? 'partPaid' : 'sent';
   return o;
 }
+// A bill has no lines: its total is typed in; paid and status come from its payments
+function billState(bill, payments) {
+  const c = v => Math.round((Number(v) || 0) * 100), total = c(bill.total), paid = payments.reduce((s, t) => s + c(t.amount), 0);
+  return { paid: paid / 100, docStatus: bill.docStatus === 'void' ? 'void' : total > 0 && paid >= total ? 'paid' : paid > 0 ? 'partPaid' : 'open' };
+}
 function refreshDoc(ss, cache, id) {
+  const liveRow = r => !r.deletedAt && r.status !== 'rejected';
+  const B = readTable(ss, 'Bills', cache), bill = B.byId[id];
+  if (bill) {
+    const st = billState(bill, readTable(ss, 'Transactions', cache).list.filter(t => t.billId === id && t.kind === 'expense' && liveRow(t)));
+    if (Object.keys(st).some(k => String(bill[k]) !== String(st[k]))) writeRow(ss, 'Bills', B, Object.assign(bill, st, { syncedAt: new Date().toISOString() }));
+    return;
+  }
   const table = readTable(ss, 'Invoices', cache).byId[id] ? 'Invoices' : readTable(ss, 'Quotes', cache).byId[id] ? 'Quotes' : null;
   if (!table) return;
-  const T = readTable(ss, table, cache), doc = T.byId[id], liveRow = r => !r.deletedAt && r.status !== 'rejected';
+  const T = readTable(ss, table, cache), doc = T.byId[id];
   const lines = readTable(ss, 'InvoiceLines', cache).list.filter(l => l.invoiceId === id && liveRow(l));
   const pays = table === 'Invoices' ? readTable(ss, 'Transactions', cache).list.filter(t => t.invoiceId === id && t.kind === 'income' && liveRow(t)) : [];
   const st = docState(doc, lines, pays, table === 'Quotes');
   if (Object.keys(st).every(k => String(doc[k]) === String(st[k]))) return;
-  Object.assign(doc, st, { syncedAt: new Date().toISOString() });
-  ss.getSheetByName(table).getRange(T.rowNo[id], 1, 1, cols(table).length).setValues([cols(table).map(k => doc[k] === undefined || doc[k] === null ? '' : doc[k])]);
+  writeRow(ss, table, T, Object.assign(doc, st, { syncedAt: new Date().toISOString() }));
+}
+function writeRow(ss, table, T, r) {
+  const vals = cols(table).map(k => r[k] === undefined || r[k] === null ? '' : r[k]), sh = ss.getSheetByName(table);
+  if (T.rowNo[r.id]) sh.getRange(T.rowNo[r.id], 1, 1, vals.length).setValues([vals]);
+  else { sh.appendRow(vals); T.rowNo[r.id] = sh.getLastRow(); T.list.push(r); T.byId[r.id] = r; }
 }
 function nextNumber(table) {
   const s = settings(), inv = table === 'Invoices', key = inv ? 'nextInvoiceNo' : 'nextQuoteNo', n = +s[key] || 1;
@@ -315,6 +338,46 @@ function docHtml(d, s, cu, lines, pays, isQ) {
     '<p style="color:#777;font-size:9pt">' + (s.sstNo ? '' : 'Not registered for SST. ') + 'Computer-generated document; no signature required.</p></body></html>';
 }
 
+/* ---------------- recurring: posted every morning by a time trigger ---------------- */
+function addPeriod(date, freq, anchor) {
+  const [y, m, d] = date.split('-').map(Number);
+  if (freq === 'weekly') return new Date(Date.UTC(y, m - 1, d + 7)).toISOString().slice(0, 10);
+  const add = freq === 'yearly' ? 12 : freq === 'quarterly' ? 3 : 1, t = new Date(Date.UTC(y, m - 1 + add, 1));
+  const dim = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), Math.min(anchor || d, dim))).toISOString().slice(0, 10);
+}
+// Posts every recurring entry whose next date has come, then moves its next date on.
+// The posted row's id is <recurring id>_<date>, so a second run on the same day posts nothing twice.
+function postRecurring() {
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return 'busy';
+  try {
+    const ss = book(), cache = {}, today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'), now = new Date().toISOString(), sys = { email: 'recurring', role: 'owner' };
+    const R = readTable(ss, 'Recurring', cache), Tx = readTable(ss, 'Transactions', cache);
+    let posted = 0;
+    R.list.forEach(r => {
+      if (r.deletedAt || r.status === 'rejected' || !r.nextDate || !(r.kind === 'expense' || r.kind === 'income')) return;
+      let next = r.nextDate, guard = 0;
+      while (next <= today && (!r.endDate || next <= r.endDate) && guard++ < 60) {
+        const id = r.id + '_' + next;
+        if (!Tx.byId[id]) {
+          const row = { id: id, createdAt: now, createdBy: 'recurring', updatedAt: now, updatedBy: 'recurring', deletedAt: '', status: 'approved', syncedAt: now,
+            date: next, kind: r.kind, amount: r.amount, accountId: r.accountId, categoryId: r.categoryId, shop: r.name, note: 'Recurring', recurringId: r.id };
+          writeRow(ss, 'Transactions', Tx, row);
+          log(ss, sys, 'server', 'create', 'Transactions', id, 'Posted recurring ' + r.name + ' RM ' + Number(r.amount || 0).toFixed(2) + ' for ' + next, null, row);
+          posted++;
+        }
+        next = addPeriod(next, r.frequency, +r.anchorDay);
+      }
+      if (next !== r.nextDate) writeRow(ss, 'Recurring', R, Object.assign(r, { nextDate: next, syncedAt: now }));
+    });
+    return 'Posted ' + posted;
+  } finally { lock.releaseLock(); }
+}
+function installTriggers() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'postRecurring').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('postRecurring').timeBased().everyDays(1).atHour(6).inTimezone(TZ).create();
+}
+
 /* ---------------- run once from the editor ---------------- */
 // Creates every tab with its headers, default categories and settings, and the Drive folders.
 // Safe to run again: it only adds what is missing.
@@ -338,6 +401,7 @@ function setup() {
   if (m.getLastRow() < 2) m.appendRow([Session.getEffectiveUser().getEmail(), 'Owner', 'owner', true]);
   ['Receipts', 'Invoices', 'Bills', 'Branding'].forEach(n => { const r = DriveApp.getFolderById(prop('ROOT_FOLDER_ID')); if (!r.getFoldersByName(n).hasNext()) r.createFolder(n); });
   UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo', { muteHttpExceptions: true });   // asks for the "connect to an external service" permission now
+  installTriggers();
   return 'Setup done';
 }
 function ensureTab(ss, name, headers) {
@@ -366,5 +430,9 @@ function testCore() {
   st = docState(inv, L, [{ amount: 40 }, { amount: 50.3 }], false); a(st.docStatus === 'paid', 'two payments settle it');
   a(docState({ docStatus: 'draft' }, L, [], false).docStatus === 'draft', 'draft stays draft');
   a(docState({ docStatus: 'void' }, L, [{ amount: 5 }], false).docStatus === 'void', 'void stays void');
+  a(billName('2026-12-12', 'Supplier Y', 'pdf') === 'BILL_SupplierY_2026-12-12.pdf', 'bill file name');
+  a(addPeriod('2026-01-31', 'monthly', 31) === '2026-02-28' && addPeriod('2026-02-28', 'monthly', 31) === '2026-03-31', 'month end kept');
+  a(addPeriod('2026-12-15', 'monthly') === '2027-01-15' && addPeriod('2026-12-29', 'weekly') === '2027-01-05' && addPeriod('2024-02-29', 'yearly', 29) === '2025-02-28', 'periods');
+  a(billState({ total: 100 }, [{ amount: 60 }]).docStatus === 'partPaid' && billState({ total: 100 }, [{ amount: 60 }, { amount: 40 }]).docStatus === 'paid' && billState({ total: 100 }, []).docStatus === 'open', 'bill status');
   return 'All core tests passed';
 }

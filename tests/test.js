@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
@@ -35,6 +35,18 @@ let d = A.docState({ discount: 10, docStatus: 'sent' }, [{ amount: 100.1 }, { am
 assert.deepStrictEqual([d.total, d.paid, d.balance, d.docStatus], [90.3, 40, 50.3, 'partPaid']);
 assert.strictEqual(A.docState({ docStatus: 'sent' }, [{ amount: 10 }], [{ amount: 10 }]).docStatus, 'paid');
 assert.ok(A.isOverdue('sent', '2026-12-01', '2026-12-06') && !A.isOverdue('paid', '2026-12-01', '2026-12-06'));
+
+// bills: accrual expense on bill date, the payment is not counted twice; budgets
+const BILLS = [{ id: 'b1', billDate: '2026-12-02', total: 300, categoryId: 'rent', docStatus: 'open' }, { id: 'b2', billDate: '2026-12-02', total: 999, docStatus: 'void' }];
+const T3 = T.concat([{ kind: 'expense', amount: 300, accountId: 'b', date: '2026-12-10', billId: 'b1', categoryId: 'rent' }]);
+assert.strictEqual(A.monthTotals(T3, '2026-12', [], BILLS).expenses, 700, 'bill counts once, on its date; void bill ignored');
+assert.strictEqual(A.byCategory(T3, '2026-12', 'expense', BILLS).find(c => c.id === 'rent').total, 319.9);
+assert.strictEqual(A.balance({ id: 'b', openingBalance: 500 }, T3), 500 + 1000 - 400 - 100 - 200 - 300, 'bill payment moves cash');
+assert.deepStrictEqual([A.billState({ total: 300 }, [{ amount: 100 }]).docStatus, A.billState({ total: 300 }, [{ amount: 300 }]).docStatus], ['partPaid', 'paid']);
+const sp = A.splitYear(1000);
+assert.strictEqual(sp.reduce((a, v) => a + Math.round(v * 100), 0), 100000, 'months add up to the year'); assert.deepStrictEqual([sp[0], sp[11]], [83.34, 83.33]);
+assert.deepStrictEqual([A.budgetTone(84.9), A.budgetTone(85), A.budgetTone(100)], ['lime', 'amber', 'coral']);
+assert.deepStrictEqual([A.daysLeft('2026-12', '2026-12-06'), A.daysLeft('2027-02', '2026-12-06'), A.daysLeft('2026-11', '2026-12-06')], [26, 28, 0]);
 
 // 2. Code.gs pure parts, with tiny stand-ins for Apps Script services
 const gs = fs.readFileSync(path.join(root, 'apps-script', 'Code.gs'), 'utf8');

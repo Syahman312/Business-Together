@@ -2,12 +2,13 @@
 
 A shared finance tracker for the business. It works on iPhone, iPad, Android and PC. It is one `index.html` PWA on GitHub Pages. Data lives in a Google Sheet, and receipts are saved in Google Drive.
 
-## Status: phases 1 and 2 built
+## Status: phases 1, 2 and 3 built
 
 | Built | Not yet |
 |---|---|
-| **Phase 1:** offline PWA, Google sign-in with the Members check, accounts, categories, expenses with receipt photos filed in Drive, sync pill | Bills, recurring, budget (phase 3) |
-| **Phase 2:** customers, items, invoices with lines, discounts, part payments, quotations turned into invoices, invoice/quotation PDFs filed in Drive `Invoices/YYYY-MM/`, send by WhatsApp, business profile (owner edits) | Approvals, activity log screen (phase 4) · Reports (phase 5) · reminders, OCR (6) · close, tax (7) · Ledger link (8) |
+| **Phase 1:** offline PWA, Google sign-in with the Members check, accounts, categories, expenses with receipt photos filed in Drive, sync pill | |
+| **Phase 2:** customers, items, invoices with lines, discounts, part payments, quotations turned into invoices, invoice/quotation PDFs filed in Drive `Invoices/YYYY-MM/`, send by WhatsApp, business profile (owner edits) | |
+| **Phase 3:** suppliers, bills (count on bill date, pay in parts, bill copy filed in Drive `Bills/YYYY-MM/`), recurring entries posted by the server every morning (6am), yearly budget split into months per category plus an overall cap, a reason is asked when a save goes over budget | Approvals, activity log screen (phase 4) · Reports (phase 5) · reminders, OCR (6) · close, tax (7) · Ledger link (8) |
 
 Invoice numbers are given by the server at sync, so two phones never make the same number. Totals, amount paid and status are also worked out on the server from the lines and payments. Revenue counts when an invoice is issued (accrual basis); a payment against it only moves cash.
 
