@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en-MY">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://script.google.com https://script.googleusercontent.com https://accounts.google.com; frame-src https://accounts.google.com; object-src 'none'; base-uri 'none'">
+<title>Business</title>
+<meta name="theme-color" content="#0B0C0B">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Business">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0B0C0B;--card:#17191A;--card2:#222524;--line:#2C2F2E;--text:#F4F5F2;--muted:#A3A7A1;--lime:#C8F53B;--on-lime:#0B0C0B;--lav:#B9B4FF;--amber:#FFD36B;--coral:#FF9C80;--pos:#C8F53B;--neg:#FF9C80;color-scheme:dark}
+:root[data-theme=light]{--bg:#F4F5F2;--card:#FFFFFF;--card2:#ECEEEA;--line:#DADDD7;--text:#0B0C0B;--muted:#585C56;--pos:#3B6300;--neg:#B33A1B;color-scheme:light}
+@media (prefers-color-scheme:light){:root[data-theme=system]{--bg:#F4F5F2;--card:#FFFFFF;--card2:#ECEEEA;--line:#DADDD7;--text:#0B0C0B;--muted:#585C56;--pos:#3B6300;--neg:#B33A1B;color-scheme:light}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:500 15px/1.45 Manrope,system-ui,sans-serif;-webkit-text-size-adjust:100%}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+.muted{color:var(--muted)}
+.hide{display:none!important}
+/* layout */
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;background:var(--bg)}
+header h1{font-size:20px;font-weight:800;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+main{padding:4px 16px calc(100px + env(safe-area-inset-bottom));max-width:1200px;margin:0 auto}
+.topnav{display:none}
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:6;display:flex;justify-content:space-around;align-items:center;background:var(--card);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.tabbar a{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;min-height:48px;justify-content:center;text-decoration:none;color:var(--muted);font-size:12px;font-weight:700}
+.tabbar a[aria-current=page]{color:var(--text)}
+.tabbar svg{width:22px;height:22px}
+.plus{width:56px;height:56px;border-radius:999px;border:0;background:var(--lime);color:var(--on-lime);display:grid;place-items:center;margin-top:-22px;box-shadow:0 6px 20px #0006}
+.plus svg{width:28px;height:28px}
+@media (min-width:768px){
+  .tabbar{display:none}
+  .topnav{display:flex;gap:6px;background:var(--card);padding:5px;border-radius:999px}
+  .topnav a{padding:9px 16px;border-radius:999px;text-decoration:none;font-weight:700;color:var(--muted);min-height:44px;display:flex;align-items:center}
+  .topnav a[aria-current=page]{background:var(--lime);color:var(--on-lime)}
+  header{padding:16px 24px}
+  main{padding:8px 24px 40px}
+  .wide{display:flex!important}
+  .bento{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+  .bento>.span2{grid-column:span 2}
+  .fab{display:flex!important}
+}
+.wide{display:none}
+.fab{display:none}
+/* parts */
+.card{background:var(--card);border-radius:22px;padding:18px;margin-bottom:14px}
+.card h2{font-size:14px;font-weight:700;color:var(--muted);margin:0 0 8px}
+.card h3{font-size:16px;margin:0 0 10px}
+.big{font-size:34px;font-weight:800;letter-spacing:-.5px;line-height:1.1}
+.mid{font-size:22px;font-weight:800}
+.money small{font-size:.55em;color:var(--muted);font-weight:700}
+.row{display:flex;align-items:center;gap:10px}
+.spread{justify-content:space-between}
+.grow{flex:1;min-width:0}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 11px;font-size:12px;font-weight:700;white-space:nowrap;border:0}
+.p-lime{background:var(--lime);color:var(--on-lime)}
+.p-lav{background:var(--lav);color:#0B0C0B}
+.p-amber{background:var(--amber);color:#0B0C0B}
+.p-coral{background:var(--coral);color:#0B0C0B}
+.p-grey{background:var(--card2);color:var(--muted)}
+.syncpill{min-height:36px;padding:6px 12px}
+.iconbtn{width:44px;height:44px;border-radius:999px;border:0;background:var(--card);display:grid;place-items:center;flex:none}
+.iconbtn svg{width:22px;height:22px}
+.btn{white-space:nowrap;min-height:44px;border-radius:999px;border:1px solid var(--line);background:var(--card2);padding:10px 18px;font-weight:700}
+.btn.primary{background:var(--lime);border-color:var(--lime);color:var(--on-lime)}
+.btn.danger{background:transparent;border-color:var(--coral);color:var(--neg)}
+.btn:disabled{opacity:.5;cursor:default}
+.scroller{display:flex;gap:10px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:0 16px 4px}
+.acct{background:var(--card2);border-radius:18px;padding:14px;min-width:160px}
+.list{list-style:none;margin:0;padding:0}
+.list li{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.list li:first-child{border-top:0}
+.list button.item{all:unset;display:flex;align-items:center;gap:12px;flex:1;min-height:44px;cursor:pointer}
+.av{width:28px;height:28px;border-radius:999px;display:grid;place-items:center;font-size:11px;font-weight:800;flex:none;background:var(--lav);color:#0B0C0B}
+.av.owner{background:var(--lime)}
+.bar{height:10px;border-radius:999px;background:var(--card2);overflow:hidden}
+.bar>i{display:block;height:100%;background:var(--lime);border-radius:999px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chips button{min-height:40px}
+.pos{color:var(--pos)}.neg{color:var(--neg)}
+.empty{text-align:center;padding:28px 10px;color:var(--muted)}
+/* forms + dialogs */
+dialog{border:0;border-radius:22px 22px 0 0;background:var(--card);color:var(--text);padding:0;width:100%;max-width:100%;margin:auto 0 0;max-height:92vh}
+dialog::backdrop{background:#000a}
+@media (min-width:768px){dialog{border-radius:22px;max-width:520px;margin:auto}}
+.dlg{padding:18px 18px calc(18px + env(safe-area-inset-bottom));overflow:auto;max-height:92vh}
+label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin:12px 0 5px}
+input,select,textarea{width:100%;min-height:46px;border-radius:14px;border:1px solid var(--line);background:var(--card2);padding:10px 12px}
+.amount{font-size:26px;font-weight:800}
+.menu button{width:100%;text-align:left;min-height:52px;border:0;background:var(--card2);border-radius:16px;margin-top:8px;padding:12px 16px;font-weight:700;display:flex;align-items:center;gap:12px}
+.menu button:disabled{opacity:.45}
+.thumb{max-width:100%;max-height:220px;border-radius:14px;display:block;margin-top:8px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));background:var(--text);color:var(--bg);padding:10px 16px;border-radius:999px;font-weight:700;z-index:20;max-width:90vw}
+#signin{min-height:100vh;display:grid;place-items:center;padding:24px;text-align:center}
+#signin .logo{width:84px;height:84px;border-radius:24px;margin:0 auto 16px;display:block}
+</style>
+</head>
+<body>
+<div id="signin" class="hide">
+  <div>
+    <img class="logo" src="icon-192.png" alt="">
+    <h1 style="margin:0 0 6px">Business</h1>
+    <p class="muted" style="margin:0 0 22px">Sign in with the Google account you were added with.</p>
+    <div id="gbtn" style="display:inline-block;min-height:44px"></div>
+    <p id="signmsg" class="neg" role="alert"></p>
+  </div>
+</div>
+
+<div id="app" class="hide">
+  <header>
+    <h1 id="title">Home</h1>
+    <nav class="topnav" aria-label="Main">
+      <a href="#home">Dashboard</a><a href="#sales">Sales</a><a href="#expenses">Expenses</a><a href="#reports">Reports</a>
+    </nav>
+    <button class="btn primary fab" style="display:none" data-act="plus">+ New</button>
+    <div class="wide row" id="avatars" aria-label="Members"></div>
+    <button class="pill syncpill p-grey" id="syncpill" data-act="syncpill">…</button>
+    <button class="iconbtn" aria-label="Settings" data-go="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  </header>
+  <main id="view"></main>
+  <nav class="tabbar" aria-label="Main">
+    <a href="#home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>Home</a>
+    <a href="#sales"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 2h9l5 5v15H6z"/><path d="M9 13h8M9 17h6"/></svg>Sales</a>
+    <button class="plus" aria-label="Add new" data-act="plus"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M12 5v14M5 12h14"/></svg></button>
+    <a href="#expenses"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/></svg>Expenses</a>
+    <a href="#reports"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Reports</a>
+  </nav>
+</div>
+<dialog id="dlg" aria-labelledby="dlgtitle"><div class="dlg" id="dlgbody"></div></dialog>
+
+<!-- core: pure money / date maths, no DOM. tests/test.js loads this block. -->
+<script id="core">
+const toCents = v => Math.round((Number(v) || 0) * 100);
+const fromCents = c => Math.round(c) / 100;
+const fmt = v => { const c = toCents(v), s = c < 0 ? '-' : '', a = Math.abs(c); return s + 'RM ' + Math.floor(a / 100).toLocaleString('en-MY') + '.' + String(a % 100).padStart(2, '0'); };
+const todayMY = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);   // Malaysia is UTC+8 all year
+const monthOf = d => String(d || '').slice(0, 7);
+const addMonths = (m, n) => { const [y, mo] = m.split('-').map(Number), d = new Date(Date.UTC(y, mo - 1 + n, 1)); return d.toISOString().slice(0, 7); };
+const live = r => r && !r.deletedAt && (r.status || 'approved') === 'approved';
+// how one transaction moves one account, in cents
+function effect(t, accId) {
+  const c = toCents(t.amount);
+  switch (t.kind) {
+    case 'income': case 'ownerCapital': return t.accountId === accId ? c : 0;
+    case 'expense': case 'ownerDraw': return t.accountId === accId ? -c : 0;
+    case 'transfer': return (t.accountId === accId ? -c : 0) + (t.toAccountId === accId ? c : 0);
+  }
+  return 0;
+}
+function balance(acc, txs) { return fromCents(toCents(acc.openingBalance) + txs.filter(live).reduce((s, t) => s + effect(t, acc.id), 0)); }
+// revenue, expenses, net for one month; transfers and owner money are not profit
+function monthTotals(txs, month) {
+  let inc = 0, exp = 0;
+  txs.filter(t => live(t) && monthOf(t.date) === month).forEach(t => { if (t.kind === 'income') inc += toCents(t.amount); if (t.kind === 'expense') exp += toCents(t.amount); });
+  return { revenue: fromCents(inc), expenses: fromCents(exp), net: fromCents(inc - exp) };
+}
+function byCategory(txs, month, kind) {
+  const m = {};
+  txs.filter(t => live(t) && t.kind === kind && monthOf(t.date) === month).forEach(t => { m[t.categoryId || ''] = (m[t.categoryId || ''] || 0) + toCents(t.amount); });
+  return Object.entries(m).map(([id, c]) => ({ id, total: fromCents(c) })).sort((a, b) => b.total - a.total);
+}
+</script>
+
+<script>
+// ---- config: fill these after the setup steps in README.md ----
+const CONFIG = {
+  API_URL: '',     // Apps Script web app /exec URL
+  CLIENT_ID: '',   // Google OAuth Web client ID (….apps.googleusercontent.com)
+};
+
+/* ================= state ================= */
+const TABLES = ['Accounts', 'Categories', 'Transactions'];
+const S = { rows: Object.fromEntries(TABLES.map(t => [t, new Map()])), members: [], me: null, session: null, outbox: [], sync: { state: 'idle', last: '', error: '', fails: 0 }, month: monthOf(todayMY()) };
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const all = t => [...S.rows[t].values()];
+const alive = t => all(t).filter(r => !r.deletedAt);
+const uuid = () => crypto.randomUUID ? crypto.randomUUID() : 'x' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+const money = v => { const s = fmt(v), i = s.lastIndexOf('.'); return `<span class="money">${s.slice(0, i)}<small>${s.slice(i)}</small></span>`; };
+const device = () => { const u = navigator.userAgent; return /iPad|Macintosh/.test(u) && navigator.maxTouchPoints > 1 ? 'iPad' : /iPhone/.test(u) ? 'iPhone' : /Android/.test(u) ? 'Android' : 'PC'; };
+function toast(msg) { document.querySelectorAll('.toast').forEach(x => x.remove()); const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = msg; document.body.append(t); setTimeout(() => t.remove(), 3200); }
+
+/* ================= IndexedDB ================= */
+let idb;
+function openDB() {
+  return new Promise((ok, no) => {
+    const r = indexedDB.open('business-tracker', 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('rows', { keyPath: 'k' }); d.createObjectStore('outbox', { keyPath: 'n', autoIncrement: true }); d.createObjectStore('meta', { keyPath: 'k' }); };
+    r.onsuccess = () => ok(idb = r.result); r.onerror = () => no(r.error);
+  });
+}
+function tx(store, mode, fn) { return new Promise((ok, no) => { const t = idb.transaction(store, mode), s = t.objectStore(store), res = fn(s); t.oncomplete = () => ok(res && res.result); t.onerror = () => no(t.error); }); }
+const getAll = store => tx(store, 'readonly', s => s.getAll());
+const meta = (k, v) => v === undefined ? tx('meta', 'readonly', s => s.get(k)).then(x => x && x.v) : tx('meta', 'readwrite', s => s.put({ k, v }));
+async function loadLocal() {
+  (await getAll('rows')).forEach(x => S.rows[x.table] && S.rows[x.table].set(x.row.id, x.row));
+  S.outbox = await getAll('outbox');
+  S.sync.last = (await meta('lastSync')) || '';
+  S.members = (await meta('members')) || [];
+}
+const putRow = (table, row) => { S.rows[table].set(row.id, row); return tx('rows', 'readwrite', s => s.put({ k: table + ':' + row.id, table, row })); };
+
+/* ================= saving: local first, then outbox ================= */
+async function save(table, row) {
+  const now = new Date().toISOString(), me = S.session.email;
+  const r = Object.assign({}, row);
+  if (!r.id) Object.assign(r, { id: uuid(), createdAt: now, createdBy: me, status: 'approved' });
+  r.updatedAt = now; r.updatedBy = me;
+  await putRow(table, r);
+  await queue({ type: 'row', table, id: r.id });
+  render(); sync();
+  return r;
+}
+async function queue(item) {
+  // one pending entry per row is enough: the latest local copy is what gets sent
+  if (item.type === 'row' && S.outbox.some(o => o.type === 'row' && o.table === item.table && o.id === item.id && !o.sending)) return;
+  item.n = await tx('outbox', 'readwrite', s => s.add(item));
+  S.outbox.push(item); paintPill();
+}
+const unqueue = async n => { await tx('outbox', 'readwrite', s => s.delete(n)); S.outbox = S.outbox.filter(o => o.n !== n); };
+
+/* ================= Google sign-in ================= */
+let tokenWaiters = [];
+function decodeJwt(t) { try { return JSON.parse(decodeURIComponent(escape(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { return {}; } }
+function onCredential(resp) {
+  const p = decodeJwt(resp.credential);
+  const sess = { token: resp.credential, email: String(p.email || '').toLowerCase(), name: p.name || p.email, exp: (p.exp || 0) * 1000 };
+  // a different person on this device: drop the other person's local copy first
+  if (S.session && S.session.email !== sess.email) return localWipe().then(() => { localStorage.setItem('bt_session', JSON.stringify(sess)); location.reload(); });
+  S.session = sess;
+  localStorage.setItem('bt_session', JSON.stringify(S.session));
+  tokenWaiters.splice(0).forEach(f => f(resp.credential));
+  start();
+}
+function gisReady() {
+  if (!window.google || !CONFIG.CLIENT_ID) return false;
+  if (!gisReady.done) { google.accounts.id.initialize({ client_id: CONFIG.CLIENT_ID, callback: onCredential, auto_select: true, use_fedcm_for_prompt: true, itp_support: true }); gisReady.done = true; }
+  return true;
+}
+function showSignin(msg) {
+  $('#app').classList.add('hide'); $('#signin').classList.remove('hide');
+  $('#signmsg').textContent = msg || (!CONFIG.CLIENT_ID ? 'Setup needed: put CLIENT_ID and API_URL into the CONFIG block of index.html (see README).' : '');
+  const draw = () => { if (!gisReady()) return setTimeout(draw, 300); google.accounts.id.renderButton($('#gbtn'), { theme: 'filled_black', shape: 'pill', size: 'large', text: 'signin_with' }); google.accounts.id.prompt(); };
+  draw();
+}
+// ID tokens last one hour. Ask Google quietly for a new one; if it cannot, the pill asks the user to tap.
+function freshToken() {
+  const s = S.session;
+  if (s && s.exp - Date.now() > 120e3) return Promise.resolve(s.token);
+  if (!gisReady()) return Promise.resolve(null);
+  return new Promise(ok => { tokenWaiters.push(ok); google.accounts.id.prompt(); setTimeout(() => { tokenWaiters = tokenWaiters.filter(f => f !== ok); ok(null); }, 8000); });
+}
+async function localWipe() { if (idb) await Promise.all(['rows', 'outbox', 'meta'].map(n => tx(n, 'readwrite', s => s.clear()))); localStorage.removeItem('bt_session'); }
+async function signOut() {
+  if (S.outbox.length && !confirm(S.outbox.length + ' change(s) are not synced yet and will be lost. Sign out anyway?')) return;
+  try { google.accounts.id.disableAutoSelect(); } catch (e) {}
+  await localWipe(); location.reload();
+}
+
+/* ================= sync ================= */
+let syncing = null, retryT = null;
+async function api(body) {
+  const r = await fetch(CONFIG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow' });
+  if (!r.ok) throw new Error('Server error ' + r.status);
+  const j = await r.json();
+  if (j.error) { const e = new Error(j.error); e.code = j.code; throw e; }
+  return j;
+}
+let again = false;
+// a change saved while a sync is running gets its own run right after
+function sync() { if (syncing) { again = true; return syncing; } syncing = doSync().finally(() => { syncing = null; if (again) { again = false; sync(); } }); return syncing; }
+async function doSync() {
+  if (!S.session || !CONFIG.API_URL) return;
+  if (!navigator.onLine) { S.sync.state = 'offline'; return paintPill(); }
+  clearTimeout(retryT);
+  S.sync.state = 'syncing'; paintPill();
+  try {
+    const token = await freshToken();
+    if (!token) { const e = new Error('Sign in again'); e.code = 'auth'; throw e; }
+    // 1. photos first, so the row that points at them goes up with its file id
+    for (const f of S.outbox.filter(o => o.type === 'file')) {
+      const row = S.rows.Transactions.get(f.id);
+      if (row && !row.deletedAt) {
+        const r = await api({ action: 'upload', token, device: device(), mime: f.mime, data: f.data, date: row.date, shop: row.shop, amount: row.amount });
+        const cur = S.rows.Transactions.get(f.id);
+        await putRow('Transactions', Object.assign({}, cur, { fileId: r.fileId, fileUrl: r.url, updatedAt: new Date().toISOString() }));
+        await queue({ type: 'row', table: 'Transactions', id: f.id });
+      }
+      await unqueue(f.n);
+    }
+    // 2. rows up, changes down, in one request
+    const sent = S.outbox.filter(o => o.type === 'row');
+    sent.forEach(o => o.sending = true);
+    const changes = sent.map(o => ({ table: o.table, row: S.rows[o.table].get(o.id) })).filter(c => c.row);
+    const res = await api({ action: 'sync', token, device: device(), since: S.sync.last, changes });
+    for (const o of sent) await unqueue(o.n);
+    (res.results || []).filter(x => x.error).forEach(x => toast('Not saved: ' + x.error));
+    const pending = new Set(S.outbox.filter(o => o.type === 'row').map(o => o.table + ':' + o.id));
+    for (const { table, row } of res.rows || []) if (S.rows[table] && !pending.has(table + ':' + row.id)) await putRow(table, row);
+    S.members = res.members || S.members; S.me = res.me;
+    await meta('members', S.members); await meta('lastSync', S.sync.last = res.now);
+    S.sync.state = 'ok'; S.sync.error = ''; S.sync.fails = 0;
+  } catch (e) {
+    S.outbox.forEach(o => delete o.sending);
+    if (e.code === 'not_member') { await localWipe(); return showSignin(e.message); }
+    S.sync.state = navigator.onLine ? 'error' : 'offline';
+    S.sync.error = e.code === 'auth' ? 'Sign-in expired — tap to sign in again' : e.message;
+    S.sync.fails++;
+    if (e.code !== 'auth') retryT = setTimeout(sync, Math.min(300e3, 5e3 * 2 ** S.sync.fails));
+  }
+  paintPill(); render();
+}
+function ago(iso) { const s = (Date.now() - Date.parse(iso)) / 1000; return !iso ? 'never' : s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : s < 86400 ? Math.floor(s / 3600) + ' h ago' : new Date(iso).toLocaleDateString('en-MY'); }
+function pillInfo() {
+  const n = S.outbox.length, st = S.sync.state;
+  if (st === 'syncing') return ['p-lav', 'Syncing…'];
+  if (!navigator.onLine || st === 'offline') return ['p-amber', 'Offline · ' + n + ' waiting'];
+  if (st === 'error') return ['p-coral', 'Sync error — tap'];
+  if (n) return ['p-amber', n + ' waiting'];
+  return ['p-lime', 'Synced · ' + ago(S.sync.last)];
+}
+function paintPill() { const [c, t] = pillInfo(), p = $('#syncpill'); p.className = 'pill syncpill ' + c; p.textContent = t; p.setAttribute('aria-label', 'Sync status: ' + t + '. Open sync settings'); }
+
+/* ================= views ================= */
+const VIEWS = { home: 'Home', sales: 'Sales', expenses: 'Expenses', reports: 'Reports', settings: 'Settings' };
+const route = () => { const v = location.hash.slice(1).split('/')[0]; return VIEWS[v] ? v : 'home'; };
+const cat = id => S.rows.Categories.get(id), acc = id => S.rows.Accounts.get(id);
+const member = email => S.members.find(m => m.email === email) || { email, name: email, role: email === (S.session && S.session.email) && S.me ? S.me.role : 'partner' };
+const initials = e => { const m = member(e), n = (m.name && m.name !== e ? m.name : String(e || '?').split('@')[0]); return n.replace(/[^A-Za-z ]/g, '').split(' ').filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase() || '?'; };
+const av = e => `<span class="av ${member(e).role === 'owner' ? 'owner' : ''}" title="${esc(member(e).name)}" aria-label="Added by ${esc(member(e).name)}">${esc(initials(e))}</span>`;
+const accounts = () => alive('Accounts').sort((a, b) => (a.order || 0) - (b.order || 0) || a.name.localeCompare(b.name));
+const txs = () => all('Transactions');
+const isCash = a => ['bank', 'cash'].includes(a.type);
+const pending = id => S.outbox.some(o => o.id === id);
+
+function render() {
+  if (!S.session) return;
+  const v = route();
+  $('#title').textContent = v === 'home' ? (innerWidth >= 768 ? 'Dashboard' : 'Home') : VIEWS[v];
+  document.querySelectorAll('.tabbar a, .topnav a').forEach(a => a.getAttribute('href') === '#' + v ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  $('#avatars').innerHTML = S.members.map(m => av(m.email)).join('');
+  $('#view').innerHTML = ({ home: viewHome, sales: () => soon('Sales', 'Invoices, quotations and customers arrive in phase 2.'), expenses: viewExpenses, reports: () => soon('Reports', 'P&L, balance sheet and aging arrive in phase 5.'), settings: viewSettings })[v]();
+  paintPill();
+}
+const soon = (t, msg) => `<div class="card empty"><h3>${t}</h3><p>${msg}</p></div>`;
+
+function viewHome() {
+  const A = accounts(), T = txs(), m = monthOf(todayMY()), now = monthTotals(T, m), prev = monthTotals(T, addMonths(m, -1));
+  const cash = fromCents(A.filter(isCash).reduce((s, a) => s + toCents(balance(a, T)), 0));
+  const diff = (a, b, good) => { const d = fromCents(toCents(a) - toCents(b)); return `<span class="${(d >= 0) === good ? 'pos' : 'neg'}">${d >= 0 ? '+' : ''}${fmt(d)}</span> vs last month`; };
+  const latest = T.slice().sort((a, b) => String(b.updatedAt).localeCompare(a.updatedAt)).slice(0, 8);
+  return `<div class="bento">
+  <section class="card span2"><h2>Cash position</h2><div class="big">${money(cash)}</div>
+    <div class="scroller" style="margin-top:14px">${A.map(a => `<div class="acct"><div class="muted" style="font-size:13px;font-weight:700">${esc(a.name)}</div><div class="mid">${money(balance(a, T))}</div><div class="muted" style="font-size:12px">${esc(a.type)}</div></div>`).join('') || `<button class="btn" data-act="acct">+ Add your first account</button>`}</div></section>
+  <section class="card"><h2>Revenue · this month</h2><div class="mid">${money(now.revenue)}</div><div class="muted" style="font-size:13px">${diff(now.revenue, prev.revenue, true)}</div></section>
+  <section class="card"><h2>Expenses · this month</h2><div class="mid">${money(now.expenses)}</div><div class="muted" style="font-size:13px">${diff(now.expenses, prev.expenses, false)}</div></section>
+  <section class="card"><h2>Net profit · this month</h2><div class="mid ${now.net < 0 ? 'neg' : ''}">${money(now.net)}</div><div class="muted" style="font-size:13px">${diff(now.net, prev.net, true)}</div></section>
+  <section class="card span2"><h2>Latest activity</h2>${latest.length ? `<ul class="list">${latest.map(txRow).join('')}</ul>` : '<p class="empty">Nothing yet. Tap + to add an expense.</p>'}</section>
+  </div>`;
+}
+function txRow(t) {
+  const c = cat(t.categoryId), out = t.kind === 'expense' || t.kind === 'ownerDraw';
+  const rc = t.kind !== 'expense' ? '' : t.fileId ? '<span class="pill p-lime">Receipt</span>' : S.outbox.some(o => o.type === 'file' && o.id === t.id) ? '<span class="pill p-lav">Uploading</span>' : '<span class="pill p-coral">No receipt</span>';
+  return `<li style="${t.deletedAt ? 'opacity:.45' : ''}"><button class="item" data-edit="${t.id}">${av(t.createdBy)}<span class="grow"><b>${esc(t.shop || (c && c.name) || t.kind)}</b><br><span class="muted" style="font-size:13px">${esc(t.date)} · ${esc(c ? c.name : 'No category')}${t.deletedAt ? ' · deleted' : ''}${pending(t.id) ? ' · not synced' : ''}</span></span>
+    <span style="text-align:right"><b class="${out ? '' : 'pos'}">${out ? '-' : '+'}${money(t.amount)}</b><br>${rc}</span></button></li>`;
+}
+
+function viewExpenses() {
+  const m = S.month, T = txs(), tot = monthTotals(T, m), cats = byCategory(T, m, 'expense'), max = Math.max(1, ...cats.map(c => c.total));
+  const list = T.filter(t => t.kind === 'expense' && monthOf(t.date) === m && !t.deletedAt).sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt).localeCompare(a.createdAt));
+  const label = new Date(m + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' });
+  return `<div class="row spread" style="margin-bottom:10px"><button class="iconbtn" aria-label="Previous month" data-month="-1">‹</button><b>${label}</b><button class="iconbtn" aria-label="Next month" data-month="1">›</button></div>
+  <div class="bento">
+  <section class="card"><h2>Spent this month</h2><div class="big">${money(tot.expenses)}</div>
+    <div class="row" style="margin-top:14px;gap:8px"><button class="btn primary" data-act="snap">Snap receipt</button><button class="btn" data-act="expense">New expense</button></div></section>
+  <section class="card"><h2>By category</h2>${cats.length ? cats.map(c => `<div style="margin:8px 0"><div class="row spread" style="font-size:13px"><span>${esc((cat(c.id) || {}).name || 'No category')}</span><b>${fmt(c.total)}</b></div><div class="bar"><i style="width:${(c.total / max * 100).toFixed(1)}%"></i></div></div>`).join('') : '<p class="muted">No expenses this month.</p>'}</section>
+  <section class="card span2"><h2>${list.length} expense${list.length === 1 ? '' : 's'}</h2>${list.length ? `<ul class="list">${list.map(txRow).join('')}</ul>` : '<p class="empty">No expenses in this month.</p>'}</section>
+  </div>`;
+}
+
+function viewSettings() {
+  const [c, t] = pillInfo(), A = accounts(), C = alive('Categories');
+  const theme = localStorage.getItem('bt_theme') || 'dark';
+  return `<div class="bento">
+  <section class="card" id="synccard"><h2>Sync</h2><div class="row spread"><span class="pill ${c}">${esc(t)}</span><button class="btn primary" data-act="syncnow">Sync now</button></div>
+    <p class="muted" style="font-size:13px">Last synced: ${esc(ago(S.sync.last))} · ${S.outbox.length} change(s) waiting${S.sync.error ? `<br><span class="neg">${esc(S.sync.error)}</span>` : ''}</p>
+    <p style="font-size:13px">${CONFIG.API_URL ? '✓ Google Sheet &amp; Drive connected' : '<span class="neg">Not connected: API_URL missing in index.html</span>'}</p>
+    ${S.sync.error && /sign/i.test(S.sync.error) ? '<button class="btn" data-act="resign">Sign in again</button>' : ''}</section>
+  <section class="card"><h2>Shared with</h2><ul class="list">${S.members.map(m => `<li>${av(m.email)}<span class="grow">${esc(m.name)}<br><span class="muted" style="font-size:13px">${esc(m.email)}</span></span><span class="pill ${m.role === 'owner' ? 'p-lime' : 'p-lav'}">${m.role}</span></li>`).join('') || '<li class="muted">Members show after the first sync.</li>'}</ul>
+    <p class="muted" style="font-size:13px">To invite: add a row to the Members tab of the Sheet.</p></section>
+  <section class="card"><div class="row spread"><h2>Accounts</h2><button class="btn" data-act="acct">+ Add</button></div><ul class="list">${A.map(a => `<li><button class="item" data-acct="${a.id}"><span class="grow"><b>${esc(a.name)}</b><br><span class="muted" style="font-size:13px">${esc(a.type)}</span></span>${money(balance(a, txs()))}</button></li>`).join('') || '<li class="muted">No accounts yet.</li>'}</ul></section>
+  <section class="card"><div class="row spread"><h2>Categories</h2><button class="btn" data-act="cat">+ Add</button></div>${['expense', 'income'].map(k => `<h3 style="font-size:13px;margin:12px 0 0" class="muted">${k === 'expense' ? 'Expenses' : 'Income'}</h3><ul class="list">${C.filter(x => x.kind === k).sort((a, b) => a.name.localeCompare(b.name)).map(x => `<li><button class="item" data-cat="${x.id}"><span class="grow">${esc(x.name)}</span><span class="muted" style="font-size:12px">${esc(GROUPS[x.group] || '')}</span></button></li>`).join('')}</ul>`).join('')}</section>
+  <section class="card"><h2>Appearance</h2><div class="chips" role="radiogroup" aria-label="Theme">${['dark', 'light', 'system'].map(x => `<button class="btn ${theme === x ? 'primary' : ''}" role="radio" aria-checked="${theme === x}" data-theme="${x}">${x === 'system' ? 'Follow device' : x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></section>
+  <section class="card"><h2>Signed in</h2><p>${esc(S.session.name)}<br><span class="muted">${esc(S.session.email)}${S.me ? ' · ' + S.me.role : ''}</span></p><button class="btn danger" data-act="signout">Sign out</button>
+    <p class="muted" style="font-size:12px;margin-top:14px">Coming next: business profile, targets &amp; tax, month-end close, activity log, reminders, backup.</p></section>
+  </div>`;
+}
+const GROUPS = { costOfSales: 'Cost of sales', opex: 'Operating', other: 'Other' };
+
+/* ================= dialogs ================= */
+const dlg = $('#dlg');
+function openDlg(html) { $('#dlgbody').innerHTML = html; dlg.showModal(); const f = dlg.querySelector('input:not([type=file]),select'); if (f && innerWidth >= 768) f.focus(); }
+const opt = (list, sel, blank) => (blank ? `<option value="">${blank}</option>` : '') + list.map(x => `<option value="${x.id}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+
+function plusMenu() {
+  openDlg(`<h3 id="dlgtitle">Add new</h3><div class="menu">
+    <button data-act="expense">🧾 New expense</button><button data-act="snap">📷 Snap receipt</button>
+    <button disabled>📄 New invoice <span class="muted">· phase 2</span></button><button disabled>💵 Receive payment <span class="muted">· phase 2</span></button><button disabled>👤 Owner draw <span class="muted">· phase 8</span></button>
+    </div><button class="btn" style="width:100%;margin-top:14px" data-act="close">Cancel</button>`);
+}
+
+let pendingFile = null;
+function expenseForm(id, snap) {
+  const A = accounts();
+  if (!A.length) { toast('Add an account first'); return accountForm(); }
+  const t = id ? S.rows.Transactions.get(id) : { date: todayMY(), kind: 'expense', accountId: A[0].id };
+  pendingFile = null;
+  const C = alive('Categories').filter(c => c.kind === 'expense').sort((a, b) => a.name.localeCompare(b.name));
+  openDlg(`<form id="txform"><h3 id="dlgtitle">${id ? 'Edit expense' : 'New expense'}</h3>
+    <label for="f-amt">Amount (RM)</label><input id="f-amt" class="amount" name="amount" inputmode="decimal" required pattern="[0-9]+([.,][0-9]{1,2})?" value="${t.amount != null ? toCents(t.amount) / 100 : ''}" placeholder="0.00">
+    <label for="f-date">Date</label><input id="f-date" type="date" name="date" required value="${esc(t.date)}">
+    <label for="f-shop">Shop / supplier</label><input id="f-shop" name="shop" value="${esc(t.shop || '')}" autocomplete="off" list="shops">
+    <datalist id="shops">${[...new Set(txs().map(x => x.shop).filter(Boolean))].map(s => `<option value="${esc(s)}">`).join('')}</datalist>
+    <label for="f-cat">Category</label><select id="f-cat" name="categoryId">${opt(C, t.categoryId, 'Choose…')}</select>
+    <label for="f-acc">Paid from</label><select id="f-acc" name="accountId" required>${opt(A, t.accountId)}</select>
+    <label for="f-note">Note</label><input id="f-note" name="note" value="${esc(t.note || '')}">
+    <label>Receipt</label>
+    ${t.fileUrl ? `<p><a href="${esc(t.fileUrl)}" target="_blank" rel="noopener">View saved receipt ↗</a></p>` : ''}
+    <div class="row" style="gap:8px"><label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">📷 Camera<input type="file" accept="image/*" capture="environment" name="cam" class="hide"></label>
+      <label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">Upload<input type="file" accept="image/*,application/pdf" name="file" class="hide"></label></div>
+    <div id="preview"></div>
+    <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="deltx">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div>
+    <input type="hidden" name="id" value="${esc(id || '')}"></form>`);
+  if (snap) dlg.querySelector('[name=cam]').click();
+}
+
+// shrink photos on the phone before upload: longest side 1600px, JPEG 0.8
+async function compress(file) {
+  if (file.type === 'application/pdf') return { mime: file.type, data: await b64(file), url: '' };
+  const img = await createImageBitmap(file).catch(() => null);
+  if (!img) throw new Error('Could not read that photo');
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+  c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const url = c.toDataURL('image/jpeg', 0.8);
+  return { mime: 'image/jpeg', data: url.split(',')[1], url };
+}
+const b64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(r.error); r.readAsDataURL(f); });
+
+async function saveExpense(form) {
+  const d = Object.fromEntries(new FormData(form));
+  const amount = Number(String(d.amount).replace(',', '.'));
+  if (!(amount > 0)) return toast('Enter an amount above 0');
+  const base = d.id ? S.rows.Transactions.get(d.id) : { kind: 'expense' };
+  const r = await save('Transactions', Object.assign({}, base, { date: d.date, amount: fromCents(toCents(amount)), shop: d.shop.trim(), categoryId: d.categoryId, accountId: d.accountId, note: d.note.trim() }));
+  if (pendingFile) await queue({ type: 'file', table: 'Transactions', id: r.id, mime: pendingFile.mime, data: pendingFile.data });
+  dlg.close(); toast('Saved'); render(); sync();
+}
+
+function accountForm(id) {
+  const a = id ? S.rows.Accounts.get(id) : { type: 'bank', openingBalance: 0, order: accounts().length };
+  openDlg(`<form id="accform"><h3 id="dlgtitle">${id ? 'Edit account' : 'New account'}</h3>
+    <label for="a-name">Name</label><input id="a-name" name="name" required value="${esc(a.name || '')}" placeholder="e.g. Maybank Business">
+    <label for="a-type">Type</label><select id="a-type" name="type">${[['bank', 'Bank'], ['cash', 'Cash'], ['card', 'Credit card'], ['loan', 'Loan'], ['taxReserve', 'Tax reserve']].map(([v, l]) => `<option value="${v}" ${a.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <label for="a-open">Opening balance (RM)</label><input id="a-open" name="openingBalance" inputmode="decimal" value="${toCents(a.openingBalance) / 100}">
+    <label for="a-order">Order</label><input id="a-order" name="order" type="number" value="${a.order || 0}">
+    <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delacc">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div>
+    <input type="hidden" name="id" value="${esc(id || '')}"></form>`);
+}
+function catForm(id) {
+  const c = id ? S.rows.Categories.get(id) : { kind: 'expense', group: 'opex' };
+  openDlg(`<form id="catform"><h3 id="dlgtitle">${id ? 'Edit category' : 'New category'}</h3>
+    <label for="c-name">Name</label><input id="c-name" name="name" required value="${esc(c.name || '')}">
+    <label for="c-kind">Kind</label><select id="c-kind" name="kind"><option value="expense" ${c.kind === 'expense' ? 'selected' : ''}>Expense</option><option value="income" ${c.kind === 'income' ? 'selected' : ''}>Income</option></select>
+    <label for="c-group">Report group</label><select id="c-group" name="group">${Object.entries(GROUPS).map(([v, l]) => `<option value="${v}" ${c.group === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delcat">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div>
+    <input type="hidden" name="id" value="${esc(id || '')}"></form>`);
+}
+async function softDelete(table, id, what) {
+  if (!confirm('Delete this ' + what + '?')) return;
+  await save(table, Object.assign({}, S.rows[table].get(id), { deletedAt: new Date().toISOString() }));
+  dlg.close(); toast('Deleted');
+}
+
+/* ================= events ================= */
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-act],[data-go],[data-edit],[data-acct],[data-cat],[data-month],[data-theme]'); if (!b) return;
+  const a = b.dataset.act, form = b.closest('form'), id = form && form.elements.id && form.elements.id.value;
+  if (b.dataset.go) location.hash = b.dataset.go;
+  else if (b.dataset.edit) expenseForm(b.dataset.edit);
+  else if (b.dataset.acct) accountForm(b.dataset.acct);
+  else if (b.dataset.cat) catForm(b.dataset.cat);
+  else if (b.dataset.month) { S.month = addMonths(S.month, +b.dataset.month); render(); }
+  else if (b.dataset.theme) { localStorage.setItem('bt_theme', b.dataset.theme); applyTheme(); render(); }
+  else if (a === 'plus') plusMenu();
+  else if (a === 'expense') expenseForm();
+  else if (a === 'snap') expenseForm(null, true);
+  else if (a === 'acct') accountForm();
+  else if (a === 'cat') catForm();
+  else if (a === 'close') dlg.close();
+  else if (a === 'syncpill') { location.hash = 'settings'; if (S.sync.error && /sign/i.test(S.sync.error)) resign(); }
+  else if (a === 'syncnow') { S.sync.fails = 0; sync(); }
+  else if (a === 'resign') resign();
+  else if (a === 'signout') signOut();
+  else if (a === 'deltx') softDelete('Transactions', id, 'expense');
+  else if (a === 'delacc') softDelete('Accounts', id, 'account');
+  else if (a === 'delcat') softDelete('Categories', id, 'category');
+});
+function resign() { S.session.exp = 0; if (gisReady()) google.accounts.id.prompt(n => { if (n.isNotDisplayed && n.isNotDisplayed() || n.isSkippedMoment && n.isSkippedMoment()) showSignin('Sign in again to keep syncing. Your data on this device is safe.'); }); }
+dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // tap outside closes
+document.addEventListener('change', async e => {
+  if (!['cam', 'file'].includes(e.target.name) || !e.target.files[0]) return;
+  try { pendingFile = await compress(e.target.files[0]); $('#preview').innerHTML = pendingFile.url ? `<img class="thumb" src="${pendingFile.url}" alt="Receipt preview">` : '<p>PDF attached ✓</p>'; }
+  catch (x) { toast(x.message); }
+});
+document.addEventListener('submit', async e => {
+  e.preventDefault(); const f = e.target, d = Object.fromEntries(new FormData(f)), which = f.getAttribute('id');   // f.id would be the hidden <input name=id>
+  if (which === 'txform') return saveExpense(f);
+  if (which === 'accform') { const ob = Number(String(d.openingBalance).replace(',', '.')); if (!isFinite(ob)) return toast('Opening balance must be a number'); await save('Accounts', Object.assign({}, d.id ? S.rows.Accounts.get(d.id) : {}, { name: d.name.trim(), type: d.type, openingBalance: fromCents(toCents(ob)), order: +d.order || 0 })); }
+  if (which === 'catform') await save('Categories', Object.assign({}, d.id ? S.rows.Categories.get(d.id) : {}, { name: d.name.trim(), kind: d.kind, group: d.group }));
+  dlg.close(); toast('Saved');
+});
+addEventListener('hashchange', render);
+addEventListener('online', sync);
+addEventListener('offline', () => { S.sync.state = 'offline'; paintPill(); });
+addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(render, 150); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+setInterval(() => { if (!document.hidden) sync(); }, 120e3);
+setInterval(paintPill, 30e3);   // keeps "2 min ago" honest
+
+function applyTheme() { document.documentElement.dataset.theme = localStorage.getItem('bt_theme') || 'dark'; }
+
+/* ================= start ================= */
+let started = false;
+async function start() {
+  if (started) { sync(); return; }
+  started = true;
+  $('#signin').classList.add('hide'); $('#app').classList.remove('hide');
+  await loadLocal(); render(); sync();
+}
+(async function boot() {
+  applyTheme();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (CONFIG.CLIENT_ID) { const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client'; s.async = true; s.onload = gisReady; document.head.append(s); }
+  await openDB();
+  try { S.session = JSON.parse(localStorage.getItem('bt_session') || 'null'); } catch (e) {}
+  // a saved session opens the app straight away, even offline; the token is refreshed when it syncs
+  S.session ? start() : showSignin();
+})();
+</script>
+</body>
+</html>
