@@ -34,6 +34,16 @@ Extra for phases 7–8 (all optional):
 - **Ledger link:** Script Properties → add `LEDGER_URL` (Ledger's `/exec` link), `LEDGER_KEY` (the `KEY` at the top of Ledger's script; it must not be `''`), `LEDGER_ACCOUNT` (the name of the Ledger account your drawings go into, e.g. `Maybank`) and, if you like, `LEDGER_CATEGORY` (a Ledger category name). Only the owner's own capital in and drawings are sent, with fixed ids `biz-<id>`; edits update them and deletes remove them. It runs at each sync and again at 7am. Settings → Ledger link shows the last result.
 - **Dashboard tile:** Script Properties → `SUMMARY_KEY` (any long random text). Then `GET <exec URL>?action=summary&key=<SUMMARY_KEY>` returns `{ cash, toCollect, overdueCount, overdueAmount, pendingApprovals, salesGoalPct, lastSync }`. The Dashboard repo is not in this project, so its tile is not built here.
 
+### Staying signed in
+
+A Google sign-in lasts only 1 hour, so after you sign in with Google once, the server gives that phone its own sign-in key. The key lasts **180 days from the last time the app is used**, so a phone used every few months never asks again. Only a scrambled copy (SHA-256) is kept, in Script Properties, not in the Sheet.
+
+- Taking someone off the `Members` tab still blocks them at once.
+- **Sign out** in Settings ends that phone's key.
+- **Lost a phone?** In Apps Script, run `signOutEveryone()`. Every device then has to sign in with Google again.
+- Each business has its own key, so opening a business for the first time on a phone asks for a Google sign-in once.
+- This needs server version `2026-12-12.1` or later. Until the server is updated, the app keeps working as before (sign in about every hour).
+
 ### Another business
 
 Each business has its own Google Sheet, Drive folder, members and reports, so nothing mixes.

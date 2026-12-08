@@ -564,17 +564,28 @@ function showSignin(msg) {
   const draw = () => { if (!gisReady()) return setTimeout(draw, 300); google.accounts.id.renderButton($('#gbtn'), { theme: 'filled_black', shape: 'pill', size: 'large', text: 'signin_with' }); google.accounts.id.prompt(); };
   draw();
 }
-// ID tokens last one hour. Ask Google quietly for a new one; if it cannot, the pill asks the user to tap.
-function freshToken() {
+// Google tokens last one hour, so each business's server swaps one for a long sign-in key (180 days from last use).
+// Only when that key is missing or refused is Google asked again.
+const srvKey = () => 'bt_srv:' + curBiz().id, isSess = t => /^s1\./.test(t || '');
+const dropKeys = () => Object.keys(localStorage).filter(k => k.startsWith('bt_srv:')).forEach(k => localStorage.removeItem(k));
+async function freshToken() {
+  const k = localStorage.getItem(srvKey()); if (k) return k;
+  const g = await googleToken(); if (!g) return null;
+  try { const r = await api({ action: 'session', token: g, device: device() }); if (isSess(r.session)) { localStorage.setItem(srvKey(), r.session); return r.session; } } catch (e) {}
+  return g;   // a server not yet updated has no long sign-in: the Google token still works for this hour
+}
+// Ask Google quietly for a new one; if it cannot, the pill asks the user to tap.
+function googleToken() {
   const s = S.session;
   if (s && s.exp - Date.now() > 120e3) return Promise.resolve(s.token);
   if (!gisReady()) return Promise.resolve(null);
   return new Promise(ok => { tokenWaiters.push(ok); google.accounts.id.prompt(); setTimeout(() => { tokenWaiters = tokenWaiters.filter(f => f !== ok); ok(null); }, 8000); });
 }
-async function localWipe() { if (idb) await Promise.all(['rows', 'outbox', 'meta'].map(n => tx(n, 'readwrite', s => s.clear()))); bizList().filter(b => b.id !== curBiz().id).forEach(b => indexedDB.deleteDatabase(dbName(b.id))); localStorage.removeItem('bt_session'); }
+async function localWipe() { if (idb) await Promise.all(['rows', 'outbox', 'meta'].map(n => tx(n, 'readwrite', s => s.clear()))); bizList().filter(b => b.id !== curBiz().id).forEach(b => indexedDB.deleteDatabase(dbName(b.id))); localStorage.removeItem('bt_session'); dropKeys(); }
 async function signOut() {
   if (S.outbox.length && !confirm(S.outbox.length + ' change(s) are not synced yet and will be lost. Sign out anyway?')) return;
   try { google.accounts.id.disableAutoSelect(); } catch (e) {}
+  const k = localStorage.getItem(srvKey()); if (k && navigator.onLine) await api({ action: 'logout', token: k }).catch(() => {});   // other businesses' keys just expire
   await localWipe(); location.reload();
 }
 
@@ -584,7 +595,7 @@ async function api(body) {
   const r = await fetch(CONFIG.API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body), redirect: 'follow' });
   if (!r.ok) throw new Error('Server error ' + r.status);
   const j = await r.json();
-  if (j.error) { const e = new Error(j.error); e.code = j.code; throw e; }
+  if (j.error) { const e = new Error(j.error); e.code = j.code; if (j.code === 'auth' && isSess(body.token)) localStorage.removeItem(srvKey()); throw e; }
   return j;
 }
 let again = false;
@@ -1886,7 +1897,7 @@ document.addEventListener('click', e => {
   else if (a === 'delacc') softDelete('Accounts', id, 'account');
   else if (a === 'delcat') softDelete('Categories', id, 'category');
 });
-function resign() { S.session.exp = 0; if (gisReady()) google.accounts.id.prompt(n => { if (n.isNotDisplayed && n.isNotDisplayed() || n.isSkippedMoment && n.isSkippedMoment()) showSignin('Sign in again to keep syncing. Your data on this device is safe.'); }); }
+function resign() { S.session.exp = 0; localStorage.removeItem(srvKey()); if (gisReady()) google.accounts.id.prompt(n => { if (n.isNotDisplayed && n.isNotDisplayed() || n.isSkippedMoment && n.isSkippedMoment()) showSignin('Sign in again to keep syncing. Your data on this device is safe.'); }); }
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // tap outside closes
 document.addEventListener('change', async e => {
   if (e.target.matches('[data-bankacc]')) { S.bank = Object.assign({}, S.bank, { acc: e.target.value }); return render(); }

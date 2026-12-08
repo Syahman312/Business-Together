@@ -123,4 +123,21 @@ const gs = fs.readFileSync(path.join(root, 'apps-script', 'Code.gs'), 'utf8');
 const ctx = { Utilities: { formatDate: () => '2026-12-06' } };
 vm.runInNewContext(gs, ctx);
 assert.strictEqual(vm.runInContext('testCore()', ctx), 'All core tests passed');
+// long sign-in keys: made from a Google sign-in, found by hash, refused once expired, cannot make more keys, gone on logout
+{ const P = {}, crypto = require('crypto');
+  Object.assign(ctx, { PropertiesService: { getScriptProperties: () => ({ getProperty: k => P[k] ?? null, setProperty: (k, v) => { P[k] = v; }, deleteProperty: k => { delete P[k]; }, getProperties: () => Object.assign({}, P) }) } });
+  Object.assign(ctx.Utilities, { DigestAlgorithm: { SHA_256: 'sha256' }, computeDigest: (a, v) => [...crypto.createHash(a).update(v).digest()], base64EncodeWebSafe: b => Buffer.from(b).toString('base64url'), getUuid: () => crypto.randomUUID() });
+  const r = vm.runInContext('newSession({ token: "google", device: "iPhone" }, { email: "a@x.com" })', ctx);
+  assert.ok(/^s1\.[0-9a-f]{64}$/.test(r.session) && r.days === 180);
+  assert.ok(!JSON.stringify(P).includes(r.session.slice(3)), 'only the hash is stored');
+  ctx.T = r.session; assert.strictEqual(vm.runInContext('sessionEmail(T)', ctx), 'a@x.com');
+  assert.throws(() => vm.runInContext('newSession({ token: T }, { email: "a@x.com" })', ctx), /Sign in with Google/);
+  const k = Object.keys(P)[0]; P[k] = JSON.stringify(Object.assign(JSON.parse(P[k]), { exp: Date.now() + 864e5 }));
+  vm.runInContext('sessionEmail(T)', ctx); assert.ok(JSON.parse(P[k]).exp > Date.now() + 179 * 864e5, 'each use pushes the expiry out');
+  P[k] = JSON.stringify(Object.assign(JSON.parse(P[k]), { exp: Date.now() - 1 }));
+  assert.throws(() => vm.runInContext('sessionEmail(T)', ctx), e => e.code === 'auth'); assert.ok(!P[k], 'expired key removed');
+  const r2 = vm.runInContext('newSession({ token: "google" }, { email: "b@x.com" })', ctx); ctx.T = r2.session; vm.runInContext('endSession({ token: T })', ctx);
+  assert.throws(() => vm.runInContext('sessionEmail(T)', ctx), /sign in again/i, 'logout ends the key');
+  vm.runInContext('newSession({ token: "google" }, { email: "c@x.com" })', ctx); vm.runInContext('signOutEveryone()', ctx); assert.deepStrictEqual(Object.keys(P), []);
+}
 console.log('All tests passed');

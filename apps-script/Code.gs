@@ -7,7 +7,7 @@
 // Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-11.1';
+const VERSION = '2026-12-12.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -68,6 +68,8 @@ function doPost(e) {
   try {
     const req = JSON.parse(e.postData.contents);
     const me = auth(req.token);
+    if (req.action === 'session') return out(newSession(req, me));
+    if (req.action === 'logout') return out(endSession(req));
     if (req.action === 'sync') return out(sync(req, me));
     if (req.action === 'upload') return out(upload(req, me));
     if (req.action === 'settings') return out(saveSettings(req, me));
@@ -89,6 +91,13 @@ function fail(msg, code) { const e = new Error(msg); e.code = code; return e; }
 /* ---------------- sign-in: Google ID token + Members tab ---------------- */
 function auth(token) {
   if (!token || typeof token !== 'string') throw fail('Please sign in', 'auth');
+  const email = isSess(token) ? sessionEmail(token) : googleEmail(token);
+  // Checked on every request (not cached) so removing someone from Members takes effect at once
+  const m = members().find(x => x.email === email && x.active);
+  if (!m) throw fail(email + ' is not a member of this business', 'not_member');
+  return m;
+}
+function googleEmail(token) {
   const cache = CacheService.getScriptCache();
   const key = 'tok:' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token));
   let email = cache.get(key);
@@ -103,11 +112,30 @@ function auth(token) {
     const left = Math.min(600, +t.exp - Math.floor(Date.now() / 1000));   // never trust a token past its expiry
     if (left > 5) cache.put(key, email, left);
   }
-  // Checked on every request (not cached) so removing someone from Members takes effect at once
-  const m = members().find(x => x.email === email && x.active);
-  if (!m) throw fail(email + ' is not a member of this business', 'not_member');
-  return m;
+  return email;
 }
+/* Long sign-in: a Google token lasts 1 hour, so after a Google sign-in the device gets its own random key.
+   Only its SHA-256 is kept (Script Properties, not the Sheet). It lasts SESS_DAYS from the last use. */
+const SESS_DAYS = 180;
+const isSess = t => String(t).indexOf('s1.') === 0;
+const sessKey = t => 'sess:' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, t));
+function sessionEmail(token) {
+  const P = PropertiesService.getScriptProperties(), k = sessKey(token), raw = P.getProperty(k), s = raw ? JSON.parse(raw) : null, now = Date.now();
+  if (!s || !(s.exp > now)) { if (s) P.deleteProperty(k); throw fail('Signed out. Please sign in again.', 'auth'); }
+  if (now + SESS_DAYS * 864e5 - s.exp > 864e5) { s.exp = now + SESS_DAYS * 864e5; P.setProperty(k, JSON.stringify(s)); }   // slide, at most one write a day
+  return s.email;
+}
+function newSession(req, me) {
+  if (isSess(req.token)) throw fail('Sign in with Google to start', 'auth');   // a key cannot make more keys
+  const token = 's1.' + Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  PropertiesService.getScriptProperties().setProperty(sessKey(token), JSON.stringify({ email: me.email, device: String(req.device || '').slice(0, 20), at: new Date().toISOString(), exp: Date.now() + SESS_DAYS * 864e5 }));
+  return { session: token, days: SESS_DAYS };
+}
+function endSession(req) { if (isSess(req.token)) PropertiesService.getScriptProperties().deleteProperty(sessKey(req.token)); return { ok: true }; }
+// Run by hand if a phone is lost: every device must sign in with Google again
+function signOutEveryone() { dropSessions(() => true); }
+function dropSessions(test) { const P = PropertiesService.getScriptProperties(), all = P.getProperties(); let n = 0;
+  Object.keys(all).filter(k => k.indexOf('sess:') === 0).forEach(k => { let s = {}; try { s = JSON.parse(all[k]); } catch (e) {} if (test(s)) { P.deleteProperty(k); n++; } }); return n; }
 function members() {
   return readPlain('Members').map(r => ({ email: String(r.email).trim().toLowerCase(), name: String(r.name || ''), role: r.role === 'owner' ? 'owner' : 'partner', active: r.active === true || /^(true|yes|1)$/i.test(String(r.active)), share: Number(r.share) || 0 }));
 }
@@ -242,6 +270,7 @@ function readLog(req) {
 }
 // Daily: rows deleted more than 30 days ago are removed for good, with their Drive files
 function purgeDeleted() {
+  dropSessions(s => !(s.exp > Date.now()));   // expired sign-ins
   const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return 'busy';
   try {
     const ss = book(), cut = new Date(Date.now() - 30 * 864e5).toISOString(); let n = 0;
