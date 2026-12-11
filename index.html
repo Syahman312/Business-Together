@@ -103,9 +103,11 @@ input,select,textarea{width:100%;min-height:46px;border-radius:14px;border:1px s
 .menu button:disabled{opacity:.45}
 .thumb{max-width:100%;max-height:220px;border-radius:14px;display:block;margin-top:8px}
 .crop{position:relative;margin-top:8px;touch-action:none;user-select:none;-webkit-user-select:none;line-height:0}
-.crop img{width:100%;display:block;border-radius:10px}
+.crop img{width:100%;display:block;border-radius:10px;pointer-events:none;-webkit-touch-callout:none}
 .crop .box{position:absolute;border:2px solid var(--lime,#C6F432);box-shadow:0 0 0 9999px rgba(0,0,0,.55);cursor:move}
 .crop .h{position:absolute;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;background:var(--lime,#C6F432);border:2px solid #0B0C0B}
+.crop .h::after{content:'';position:absolute;inset:-12px}   /* a 52px finger target */
+.dlg{overscroll-behavior:contain}
 .crop-wrap{overflow:hidden;border-radius:10px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));background:var(--text);color:var(--bg);padding:10px 16px;border-radius:999px;font-weight:700;z-index:20;max-width:90vw}
 @media print{header,.tabbar,.noprint,.toast,dialog{display:none!important}body,html{background:#fff;color:#000}main{padding:0}.card{background:#fff;break-inside:avoid;padding:8px 0;margin:0 0 10px}.muted{color:#444}}
@@ -965,7 +967,8 @@ function cropStart() {
   $('#preview').innerHTML = `<div class="crop-wrap"><div class="crop" id="cropper"><img src="${f.url}" alt="Drag the corners to crop" draggable="false"><div class="box" data-h="move"></div>${['nw', 'ne', 'sw', 'se'].map(k => `<span class="h" data-h="${k}" aria-hidden="true"></span>`).join('')}</div></div>
     <p class="muted" style="font-size:13px;margin:6px 0">Drag the corners, or drag the box to move it.</p><div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn primary" data-act="cropok">Use this crop</button><button type="button" class="btn" data-act="cropno">Cancel</button></div>`;
   cropDraw(); const el = $('#cropper'); let drag = null;
-  el.addEventListener('pointerdown', e => { const h = e.target.dataset.h; if (!h) return; e.preventDefault(); el.setPointerCapture(e.pointerId); drag = { h, x: e.clientX, y: e.clientY, c: Object.assign({}, S.crop) }; });
+  // a drag anywhere on the picture moves the box; a drag on a corner resizes it
+  el.addEventListener('pointerdown', e => { const h = e.target.dataset.h || 'move'; e.preventDefault(); el.setPointerCapture(e.pointerId); drag = { h, x: e.clientX, y: e.clientY, c: Object.assign({}, S.crop) }; });
   el.addEventListener('pointermove', e => { if (drag) { const r = el.getBoundingClientRect(); S.crop = cropMove(drag.c, drag.h, (e.clientX - drag.x) / r.width, (e.clientY - drag.y) / r.height); cropDraw(); } });
   ['pointerup', 'pointercancel'].forEach(t => el.addEventListener(t, () => { drag = null; }));
 }
@@ -2392,7 +2395,7 @@ document.addEventListener('click', e => {
   else if (a === 'delcat') softDelete('Categories', id, 'category');
 });
 function resign() { S.session.exp = 0; localStorage.removeItem(srvKey()); if (gisReady()) google.accounts.id.prompt(n => { if (n.isNotDisplayed && n.isNotDisplayed() || n.isSkippedMoment && n.isSkippedMoment()) showSignin('Sign in again to keep syncing. Your data on this device is safe.'); }); }
-dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // tap outside closes
+dlg.addEventListener('click', e => { if (e.target === dlg && !$('#cropper')) dlg.close(); });   // tap outside closes, but not while cropping: a drag that ends outside counts as a tap there
 function autoCat(sel, id) {
   if (!sel || !id || (sel.value && !sel.dataset.auto)) return;
   sel.value = id; sel.dataset.auto = '1'; const l = document.querySelector(`label[for="${sel.id}"]`); if (l && !l.querySelector('.pill')) l.insertAdjacentHTML('beforeend', ' <span class="pill p-lav">Same as last time</span>');
