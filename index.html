@@ -1296,7 +1296,7 @@ async function saveEmp(form) {
 }
 // this year's earlier payslips of one staff member, for PCB and the year-to-date lines
 const slipYtd = (empId, month) => alive('Payslips').filter(p => p.employeeId === empId && p.month < month && p.month.slice(0, 4) === month.slice(0, 4))
-  .reduce((a, p) => ({ y: a.y + c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime'), k: a.k + c$(p, 'epfEe'), x: a.x + c$(p, 'pcb'), socso: a.socso + c$(p, 'socsoEe'), eis: a.eis + c$(p, 'eisEe') }), { y: 0, k: 0, x: 0, socso: 0, eis: 0 });
+  .reduce((a, p) => ({ y: a.y + c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime'), k: a.k + c$(p, 'epfEe'), x: a.x + c$(p, 'pcb'), socso: a.socso + c$(p, 'socsoEe'), eis: a.eis + c$(p, 'eisEe'), d: a.d + c$(p, 'deduction') }), { y: 0, k: 0, x: 0, socso: 0, eis: 0, d: 0 });
 const slipFigures = (e, month, basic, allowance, overtime) => {
   const ew = toCents(basic) + toCents(allowance), c = payCalc(ew, ew + toCents(overtime), e.over60 === 'true'), o = {}; Object.keys(c).forEach(k => { o[k] = fromCents(c[k]); });
   o.pcb = fromCents(pcbMtd({ y1: ew + toCents(overtime), k1: c.epfEe, month: +month.slice(5, 7), ytd: slipYtd(e.id, month), cat: e.taxCategory || 1, children: e.children }));
@@ -1363,16 +1363,17 @@ async function slipPdf(id, form) {
   } catch (x) { dlg.close(); toast(/Unknown request/.test(x.message) ? 'Update the server (new Code.gs) to make payslip PDFs; Print still works' : x.message); }
 }
 function printSlip(id) {
+  const grid = (t, cols) => `<table class="g"><tr><th colspan="${cols.length}">${esc(t)}</th></tr><tr>${cols.map(x => `<td class="h">${x[0]}</td>`).join('')}</tr><tr>${cols.map((x, i) => `<td>${i === cols.length - 1 ? '<b>' + fmt(fromCents(x[1])) + '</b>' : fmt(fromCents(x[1]))}</td>`).join('')}</tr></table>`;
   const p = S.rows.Payslips.get(id), e = S.rows.Employees.get(p.employeeId) || {}, s = S.settings, r = (l, k) => `<tr><td>${l}</td><td style="text-align:right">${fmt(fromCents(c$(p, k)))}</td></tr>`;
   const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print');
-  w.document.write(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Payslip ${esc(e.name || '')} ${esc(p.month)}</title><style>body{font:14px system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#111}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #ddd}h3{margin:18px 0 4px}.t td{font-weight:700;border-bottom:2px solid #111}</style>
+  w.document.write(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Payslip ${esc(e.name || '')} ${esc(p.month)}</title><style>body{font:14px system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#111}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #ddd}h3{margin:18px 0 4px}.t td{font-weight:700;border-bottom:2px solid #111}.g{margin-top:16px;font-size:13px}.g th,.g td{border:1px solid #999;padding:6px;text-align:center}.g th{background:#eef3e0;text-align:left}.g .h{background:#f6f6f6;color:#444}</style>
     ${s.logoThumb ? `<img src="${attr(s.logoThumb)}" alt="" style="max-height:56px">` : ''}<h2 style="margin:4px 0">${esc(s.businessName || '')}</h2><div>${esc(s.ssmNo || '')}</div><h1 style="font-size:20px">PAYSLIP · ${esc(p.month)}</h1><div>Pay period ${esc(p.month)}-01 to ${esc(periodOf('month', p.month + '-01').to)}${p.paidDate ? ' · paid ' + esc(p.paidDate) : ''}</div>
     <p><b>${esc(e.name || '')}</b>${e.position ? ' · ' + esc(e.position) : ''}<br>IC ${esc(e.icNo || '-')} · EPF ${esc(e.epfNo || '-')} · SOCSO ${esc(e.socsoNo || '-')} · Tax ${esc(e.taxNo || '-')}</p>
     <h3>Earnings</h3><table>${r('Basic', 'basic')}${r('Allowances', 'allowance')}${r('Overtime' + (p.otHours ? ' (' + esc(p.otHours) + ' h)' : ''), 'overtime')}</table>
     <h3>Deductions</h3><table>${r('EPF', 'epfEe')}${r('SOCSO', 'socsoEe')}${r('EIS', 'eisEe')}${r('PCB / MTD', 'pcb')}${r('Other', 'deduction')}</table>
     <table style="margin-top:12px" class="t"><tr><td>NET PAY</td><td style="text-align:right">${fmt(fromCents(slipNet(p)))}</td></tr></table>
-    <h3>Employer pays</h3><table>${r('EPF', 'epfEr')}${r('SOCSO', 'socsoEr')}${r('EIS', 'eisEr')}</table>
-    <h3>Year to date</h3><table>${(Y => [['Gross pay', Y.y], ['EPF', Y.k], ['SOCSO', Y.socso], ['EIS', Y.eis], ['PCB', Y.x]].map(([l, v]) => `<tr><td>${l}</td><td style="text-align:right">${fmt(fromCents(v))}</td></tr>`).join(''))(slipYtd(p.employeeId, p.month + '~'))   /* '~' sorts after the month, so this month is included */}</table>${p.paidDate ? `<p>Paid ${esc(p.paidDate)}${e.bankAccount ? ' to ' + esc(e.bankAccount) : ''}</p>` : ''}<script>onload=()=>print()<\/script>`);
+    ${grid('Employer contributions (not deducted from pay)', [['EPF', c$(p, 'epfEr')], ['SOCSO', c$(p, 'socsoEr')], ['EIS', c$(p, 'eisEr')], ['Total', c$(p, 'epfEr') + c$(p, 'socsoEr') + c$(p, 'eisEr')]])}
+    ${(Y => grid('Year to date ' + p.month.slice(0, 4) + ' (employee)', [['Gross pay', Y.y], ['EPF', Y.k], ['SOCSO', Y.socso], ['EIS', Y.eis], ['PCB', Y.x], ['Net pay', Y.y - Y.k - Y.socso - Y.eis - Y.x - Y.d]]))(slipYtd(p.employeeId, p.month + '~'))}${p.paidDate ? `<p>Paid ${esc(p.paidDate)}${e.bankAccount ? ' to ' + esc(e.bankAccount) : ''}</p>` : ''}<script>onload=()=>print()<\/script>`);
   w.document.close();
 }
 
