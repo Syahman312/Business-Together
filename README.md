@@ -61,6 +61,22 @@ When there is more than one business, a button by the title shows which one is o
 
 **Nature of business** (Business profile) needs the server update for this version (`2026-12-11.1`): paste the new `Code.gs`, Deploy → New version. Until then that field does not save.
 
+### Sales documents, time, stock and payroll (server `2026-12-14.1`)
+
+Paste the new `Code.gs`, run `setup()` once (it adds the new columns and the `WorkLogs`, `StockMoves`, `Employees` and `Payslips` tabs), then Deploy → New version.
+
+- **DuitNow QR:** Business profile → **Add DuitNow QR** (a screenshot of your bank's QR). It prints on unpaid invoices and debit notes.
+- **Credit note** (open an invoice → Credit note): lines are copied from the invoice; lower them to what you take back. Then **Use on an invoice** (no money moves) or **Refund** (money out). An unused credit note lowers what the customer owes. Numbers `CN-0001`.
+- **Debit note** (open an invoice → Debit note): an extra charge, owed like an invoice. Numbers `DN-0001`.
+- **Payment receipt:** tap **Receipt** by a payment on an invoice. Official receipt PDF, numbers `RCP-0001`, filed in Drive `Issued receipts/YYYY-MM/`.
+- **Delivery order:** open an invoice → Delivery order. Lines and quantities only, with signature lines, filed in Drive `Delivery orders/`.
+- **Deposits / progress billing:** open a quotation → **Bill a deposit** (type 30% or RM 300), **Bill another part**, **Bill the rest**. The quotation shows what is left to bill.
+- **Category learning:** typing a shop or picking a supplier you used before fills its last category ("Same as last time").
+- **Projects / tags:** a Project box on invoices, bills and expenses. Reports → Projects shows income, costs and profit per project.
+- **Time & trips** (Sales → Time & trips): log hours or kilometres. Hourly and mileage rates are set in Business profile (mileage defaults to RM 0.60/km). Tap a customer under "Not billed yet" to make a draft invoice from their hours; **Claim as expense** turns trips into one mileage expense.
+- **Stock** (Sales → Stock): open an item, tick **Count stock**, type opening qty, cost and the warn-at level. **Stock in** records purchases; **Adjust** for broken or lost (minus). Issued invoices and debit notes take stock out, credit notes put it back. Low stock shows in "Needs you". Value is at average cost. The statements are not changed: stock you buy is still an expense when you pay for it.
+- **Payroll** (Expenses → Payroll): add staff, then **Make payslips** each month. EPF (11% / 13% or 12%), SOCSO, EIS (wage cap RM 6,000) and PCB are **estimates**: check KWSP, PERKESO and the LHDN PCB calculator and type the real amounts if they differ. **Pay** saves the net pay as an expense; **Record this payment** saves what you pay KWSP, PERKESO and LHDN as one expense. **Print** gives the payslip.
+
 ### How the reports count
 
 - Only approved, not deleted entries count. Waiting or rejected ones are left out.

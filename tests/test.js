@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt,guessCat,projectTotals})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt,guessCat,projectTotals,stockLevels,workValue,payCalc,pcbEstimate})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
@@ -110,6 +110,17 @@ assert.ok(plm.impair > pl.impair, 'MFRS adds expected credit loss on overdue inv
 { const DP = Object.assign({}, D, { invoices: [{ id: 'p1', issueDate: '2026-02-01', total: 900, docStatus: 'sent', project: 'Wedding' }, { id: 'p2', docType: 'credit', issueDate: '2026-02-02', total: 100, docStatus: 'sent', project: 'Wedding' }],
     txs: [{ kind: 'expense', amount: 300, date: '2026-02-03', project: 'Wedding ' }, { kind: 'expense', amount: 50, date: '2026-02-03', project: 'Wedding', status: 'pending' }], bills: [{ id: 'bp', billDate: '2026-02-04', total: 200, project: 'Stall' }] });
   assert.deepStrictEqual(JSON.parse(JSON.stringify(A.projectTotals(DP, '2026-01-01', '2026-12-31'))), [{ name: 'Wedding', income: 80000, costs: 30000, profit: 50000 }, { name: 'Stall', income: 0, costs: 20000, profit: -20000 }], 'project profit'); }
+{ const K = { items: [{ id: 'a', trackStock: 'true', openingQty: 10, costPrice: 2 }, { id: 'b', trackStock: 'false', openingQty: 5 }],
+    moves: [{ itemId: 'a', date: '2026-02-01', qty: 10, unitCost: 4 }, { itemId: 'a', date: '2026-02-02', qty: -1, unitCost: '' }, { itemId: 'a', date: '2026-02-03', qty: 50, deletedAt: 'x' }],
+    invoices: [{ id: 'i', docStatus: 'sent', issueDate: '2026-03-01' }, { id: 'c', docType: 'credit', docStatus: 'sent', issueDate: '2026-03-02' }, { id: 'd', docStatus: 'draft', issueDate: '2026-03-01' }],
+    lines: [{ invoiceId: 'i', itemId: 'a', qty: 6 }, { invoiceId: 'c', itemId: 'a', qty: 2 }, { invoiceId: 'd', itemId: 'a', qty: 9 }, { invoiceId: 'i', itemId: 'b', qty: 1 }] };
+  assert.deepStrictEqual(J(A.stockLevels(K)), { a: { qty: 15, avg: 300, value: 4500 } }, 'stock: 10 + 10 − 1 − 6 sold + 2 returned; draft ignored; avg cost RM 3');
+  assert.strictEqual(A.stockLevels(K, '2026-02-15').a.qty, 19, 'stock as at a date'); }
+assert.deepStrictEqual([A.workValue({ type: 'time', hours: 1.5, rate: 80 }), A.workValue({ type: 'trip', km: 42.5, rate: 0.6 }), A.workValue({ type: 'trip', hours: 3, rate: 1 })], [12000, 2550, 0], 'time and mileage value');
+assert.deepStrictEqual(J(A.payCalc(300000)), { epfEe: 33000, epfEr: 39000, socsoEe: 1500, socsoEr: 5250, eisEe: 600, eisEr: 600 }, 'payroll RM 3,000');
+assert.deepStrictEqual([A.payCalc(800000).epfEr, A.payCalc(800000).socsoEe, A.payCalc(800000).eisEr, A.payCalc(123456).epfEe], [96000, 3000, 1200, 13600], '12% above RM 5k, SOCSO/EIS capped at RM 6k, EPF rounded up');
+assert.deepStrictEqual(J(A.payCalc(300000, true)), { epfEe: 0, epfEr: 12000, socsoEe: 0, socsoEr: 3750, eisEe: 0, eisEr: 0 }, 'aged 60+');
+assert.deepStrictEqual([A.pcbEstimate(300000, 33000), A.pcbEstimate(800000, 88000)], [0, 51415], 'PCB: none at RM 3k (rebate), RM 514.15 at RM 8k (RM 6,170 a year)');
 const ps = A.partnerSplit(D, '2026-01-01', '2026-03-31', 'mpers'), pq = A.position(D, '2026-03-31', 'mpers');
 assert.strictEqual(ps.reduce((s, p) => s + p.closing, 0), pq.equity, 'partner capital adds up to equity');
 assert.deepStrictEqual([ps[0].drawings, ps[1].capitalIn], [70000, 200000]);

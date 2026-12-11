@@ -342,6 +342,8 @@ function equityAt(D, d, fw) {
   const drawings = sum('ownerDraw'), retained = profitLoss(D, BEGIN, d, fw).profit;
   return { capital, drawings, retained, equity: capital - drawings + retained };
 }
+// a work log's value in cents: hours × hourly rate, or km × rate per km
+const workValue = w => Math.round((Number(w.type === 'trip' ? w.km : w.hours) || 0) * toCents(w.rate));
 // income and costs per project / tag in a period (accrual, like the P&L)
 function projectTotals(D, from, to) {
   const o = {}, inP = d => d >= from && d <= to, add = (p, k, c) => { p = String(p || '').trim(); if (!p) return; o[p] = o[p] || { income: 0, costs: 0 }; o[p][k] += c; };
@@ -349,6 +351,18 @@ function projectTotals(D, from, to) {
   D.txs.filter(t => live(t) && inP(t.date)).forEach(t => { if (t.kind === 'income' && !t.invoiceId) add(t.project, 'income', toCents(t.amount)); if (t.kind === 'expense' && !t.billId) add(t.project, 'costs', toCents(t.amount)); });
   D.bills.filter(b => live(b) && b.docStatus !== 'void' && inP(b.billDate)).forEach(b => add(b.project, 'costs', toCents(b.total)));
   return Object.entries(o).map(([name, v]) => ({ name, income: v.income, costs: v.costs, profit: v.income - v.costs })).sort((a, b) => b.income - a.income || a.name.localeCompare(b.name));
+}
+// stock on hand per tracked item: opening + moves (stock in / adjust) − sold on issued invoices and debit notes + returned on credit notes
+// value uses the average cost of opening stock and stock bought in
+// shortcut: lines are linked to items by itemId (set when the line name matches an item); older lines without it do not count
+function stockLevels(D, upTo) {
+  const o = {}; upTo = upTo || '9999-12-31';
+  D.items.filter(x => live(x) && x.trackStock === 'true').forEach(x => { const q = Number(x.openingQty) || 0; o[x.id] = { qty: q, inQty: Math.max(q, 0), inCost: Math.max(q, 0) * toCents(x.costPrice) }; });
+  D.moves.filter(m => live(m) && o[m.itemId] && m.date <= upTo).forEach(m => { const q = Number(m.qty) || 0, r = o[m.itemId]; r.qty += q; if (q > 0 && m.unitCost !== '' && m.unitCost != null) { r.inQty += q; r.inCost += q * toCents(m.unitCost); } });
+  const inv = {}; D.invoices.filter(i => live(i) && issued(i) && i.issueDate <= upTo).forEach(i => { inv[i.id] = sgn(i); });
+  D.lines.filter(l => live(l) && inv[l.invoiceId] && o[l.itemId]).forEach(l => { o[l.itemId].qty -= inv[l.invoiceId] * (Number(l.qty) || 0); });
+  Object.keys(o).forEach(id => { const r = o[id]; r.avg = r.inQty ? Math.round(r.inCost / r.inQty) : 0; r.value = Math.round(Math.max(r.qty, 0) * r.avg); r.qty = Math.round(r.qty * 1000) / 1000; delete r.inQty; delete r.inCost; });
+  return o;
 }
 // direct-method cash flow; cash = every account that is not a loan or a card
 function cashFlow(D, from, to, fw) {
@@ -396,6 +410,18 @@ function caFor(a, fy, fyEnd) {
 }
 const PIT = [[500000, 0], [2000000, 1], [3500000, 3], [5000000, 6], [7000000, 11], [10000000, 19], [40000000, 25], [60000000, 26], [200000000, 28], [Infinity, 30]];   // cents, resident individual
 function taxIndividual(c) { let t = 0, low = 0; for (const [top, r] of PIT) { if (c > low) t += (Math.min(c, top) - low) * r / 100; low = top; } return Math.round(t); }
+// Malaysian payroll estimates, in cents, from the wage that counts (basic + allowances)
+// shortcut: KWSP and PERKESO use wage-band tables, so a slip can differ by sen to a ringgit; switch to the tables if exact amounts matter
+function payCalc(wage, over60) {
+  const up = c => Math.ceil(Math.round(c) / 100) * 100, cap = Math.min(wage, 600000);   // SOCSO and EIS stop at RM 6,000
+  return over60 ? { epfEe: 0, epfEr: up(wage * 0.04), socsoEe: 0, socsoEr: Math.round(cap * 0.0125), eisEe: 0, eisEr: 0 }
+    : { epfEe: up(wage * 0.11), epfEr: up(wage * (wage <= 500000 ? 0.13 : 0.12)), socsoEe: Math.round(cap * 0.005), socsoEr: Math.round(cap * 0.0175), eisEe: Math.round(cap * 0.002), eisEr: Math.round(cap * 0.002) };
+}
+// monthly tax (PCB) estimate: year's pay − RM 9,000 self relief − EPF up to RM 4,000, RM 400 rebate up to RM 35k; single, no other reliefs
+function pcbEstimate(wage, epfEe) {
+  const ci = Math.max(0, wage * 12 - 900000 - Math.min(epfEe * 12, 400000)); let t = taxIndividual(ci); if (ci <= 3500000) t = Math.max(0, t - 40000);
+  return Math.round(t / 12 / 5) * 5;
+}
 // Sdn Bhd that is an SME (paid-up capital RM 2.5m or less, sales RM 50m or less): 15% on the first RM 150k, 17% to RM 600k, 24% above
 const taxSme = c => Math.round(Math.min(Math.max(c, 0), 15000000) * 0.15 + Math.max(0, Math.min(c, 60000000) - 15000000) * 0.17 + Math.max(0, c - 60000000) * 0.24);
 
@@ -967,9 +993,9 @@ const docNo = d => d.number || (pending(d.id) ? 'Numbered at sync' : 'No number'
 const salesCat = () => (alive('Categories').find(c => c.kind === 'income' && /^sales$/i.test(c.name)) || alive('Categories').find(c => c.kind === 'income') || {}).id || '';
 
 function viewSales() {
-  const tab = S.salesTab || 'invoices', tabs = [['invoices', 'Invoices'], ['quotes', 'Quotations'], ['customers', 'Customers'], ['items', 'Items']];
+  const tab = S.salesTab || 'invoices', tabs = [['invoices', 'Invoices'], ['quotes', 'Quotations'], ['customers', 'Customers'], ['items', 'Items'], ['stock', 'Stock'], ['work', 'Time & trips']];
   const head = `<div class="chips" role="tablist" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="btn ${tab === k ? 'primary' : ''}" role="tab" aria-selected="${tab === k}" data-act="stab" data-id="${k}">${l}</button>`).join('')}</div>`;
-  return head + ({ invoices: salesInvoices, quotes: salesQuotes, customers: salesCustomers, items: salesItems })[tab]();
+  return head + ({ invoices: salesInvoices, quotes: salesQuotes, customers: salesCustomers, items: salesItems, stock: viewStock, work: viewWork })[tab]();
 }
 function salesInvoices() {
   const I = invoices().map(i => Object.assign({}, i, { s: inv(i) })), open = I.filter(i => billable(i) && ['sent', 'partPaid', 'overdue'].includes(i.s.shown));
@@ -1202,6 +1228,192 @@ async function makeReceipt(txId) {
   } catch (e) { back ? failDlg(back, e) : (dlg.close(), toast(e.message)); }
 }
 
+/* --- payroll: staff, monthly payslips, and what to pay KWSP, PERKESO and LHDN --- */
+const PAYC = [['basic', 'Basic'], ['allowance', 'Allowances'], ['overtime', 'Overtime'], ['deduction', 'Other deductions'], ['epfEe', 'EPF (employee)'], ['epfEr', 'EPF (employer)'], ['socsoEe', 'SOCSO (employee)'], ['socsoEr', 'SOCSO (employer)'], ['eisEe', 'EIS (employee)'], ['eisEr', 'EIS (employer)'], ['pcb', 'PCB / MTD (tax)']];
+const staff = () => alive('Employees').sort((a, b) => a.name.localeCompare(b.name));
+const slips = m => alive('Payslips').filter(p => p.month === m);
+const c$ = (p, k) => toCents(p[k]);
+const slipNet = p => c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime') - c$(p, 'deduction') - c$(p, 'epfEe') - c$(p, 'socsoEe') - c$(p, 'eisEe') - c$(p, 'pcb');
+const statOf = L => ({ epf: L.reduce((a, p) => a + c$(p, 'epfEe') + c$(p, 'epfEr'), 0), socso: L.reduce((a, p) => a + c$(p, 'socsoEe') + c$(p, 'socsoEr'), 0), eis: L.reduce((a, p) => a + c$(p, 'eisEe') + c$(p, 'eisEr'), 0), pcb: L.reduce((a, p) => a + c$(p, 'pcb'), 0) });
+// shortcut: the statutory payment is found by its shop name; fine unless someone renames that expense
+const statTx = m => alive('Transactions').find(t => t.kind === 'expense' && t.shop === 'Statutory ' + m);
+function viewPayroll() {
+  const m = S.payMonth || monthOf(todayMY()), E = staff(), L = slips(m), st = statOf(L), all = st.epf + st.socso + st.eis + st.pcb, paidTx = statTx(m);
+  const active = E.filter(e => (!e.startDate || e.startDate <= m + '-31') && (!e.endDate || e.endDate >= m + '-01'));
+  return `<div class="row spread" style="margin-bottom:10px"><button class="iconbtn" aria-label="Previous month" data-act="paymonth" data-id="-1">‹</button><b>${new Date(m + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}</b><button class="iconbtn" aria-label="Next month" data-act="paymonth" data-id="1">›</button></div>
+  <div class="bento"><section class="card"><h2>Net pay this month</h2><div class="mid">${money(fromCents(L.reduce((a, p) => a + slipNet(p), 0)))}</div><p class="muted" style="font-size:13px">${L.length} payslip${L.length === 1 ? '' : 's'} · ${L.filter(p => p.paidDate).length} paid</p>
+    <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">${active.some(e => !L.some(p => p.employeeId === e.id)) ? '<button class="btn primary" data-act="payrun">Make payslips</button>' : ''}<button class="btn" data-act="emp">+ Staff</button></div></section>
+  <section class="card"><h2>Pay by the 15th of next month</h2>${all ? `<ul class="list" style="font-size:14px"><li><span class="grow">KWSP (EPF)</span><b>${money(fromCents(st.epf))}</b></li><li><span class="grow">PERKESO (SOCSO + EIS)</span><b>${money(fromCents(st.socso + st.eis))}</b></li><li><span class="grow">LHDN (PCB)</span><b>${money(fromCents(st.pcb))}</b></li></ul>
+    ${paidTx ? `<span class="pill p-lime">Recorded ${esc(paidTx.date)}</span>` : '<button class="btn" data-act="paystat">Record this payment</button>'}` : '<p class="muted">Nothing yet.</p>'}<p class="muted" style="font-size:12px">Estimates. Check KWSP, PERKESO and the LHDN PCB calculator before paying.</p></section>
+  <section class="card span2"><h2>Payslips</h2>${L.length ? `<ul class="list">${L.map(p => `<li><button class="item" data-act="slip" data-id="${p.id}"><span class="grow"><b>${esc((S.rows.Employees.get(p.employeeId) || {}).name || '?')}</b><br><span class="muted" style="font-size:13px">Gross ${money(fromCents(c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime')))}</span></span><span style="text-align:right"><b>${money(fromCents(slipNet(p)))}</b><br>${p.paidDate ? '<span class="pill p-lime">Paid</span>' : '<span class="pill p-grey">Not paid</span>'}</span></button></li>`).join('')}</ul>` : '<p class="empty">No payslips this month.</p>'}</section>
+  <section class="card span2"><h2>Staff</h2>${E.length ? `<ul class="list">${E.map(e => `<li><button class="item" data-act="emp" data-id="${e.id}"><span class="grow"><b>${esc(e.name)}</b><br><span class="muted" style="font-size:13px">${esc(e.position || '')}${e.endDate ? ' · left ' + esc(e.endDate) : ''}</span></span>${money(e.salary)}</button></li>`).join('')}</ul>` : '<p class="empty">No staff yet.</p>'}</section></div>`;
+}
+function empForm(id) {
+  const e = id ? S.rows.Employees.get(id) : { startDate: todayMY() }, f = (k, l, t = 'text', x = '') => `<label for="e-${k}">${l}</label><input id="e-${k}" name="${k}" type="${t}" ${x} value="${esc(e[k] || '')}">`;
+  openDlg(`<form id="empform"><h3 id="dlgtitle">${id ? 'Edit staff' : 'New staff'}</h3>${f('name', 'Name', 'text', 'required')}${f('position', 'Job')}${f('salary', 'Basic salary a month (RM)', 'text', 'inputmode="decimal" required')}
+    <div class="row" style="gap:8px"><span class="grow">${f('startDate', 'Started', 'date')}</span><span class="grow">${f('endDate', 'Left', 'date')}</span></div>
+    ${f('icNo', 'IC no.')}${f('bankAccount', 'Bank account')}${f('epfNo', 'EPF no.')}${f('socsoNo', 'SOCSO no.')}${f('taxNo', 'Tax no.')}
+    <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="over60" style="width:22px;min-height:22px" ${e.over60 === 'true' ? 'checked' : ''}> Aged 60 or more</label>${f('note', 'Note')}
+    <input type="hidden" name="id" value="${esc(id || '')}"><div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delemp">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
+}
+async function saveEmp(form) {
+  const d = Object.fromEntries(new FormData(form)), sal = num(d.salary); if (!(sal > 0)) return toast('Type the salary');
+  const keep = ['name', 'position', 'startDate', 'endDate', 'icNo', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'note'].reduce((o, k) => (o[k] = d[k].trim(), o), {});
+  await save('Employees', Object.assign({}, S.rows.Employees.get(d.id) || {}, keep, { salary: fromCents(toCents(sal)), over60: d.over60 ? 'true' : 'false' }));
+  dlg.close(); toast('Saved'); render();
+}
+const slipFigures = (e, basic, allowance) => { const w = toCents(basic) + toCents(allowance), c = payCalc(w, e.over60 === 'true'), o = {}; Object.keys(c).forEach(k => { o[k] = fromCents(c[k]); }); o.pcb = fromCents(pcbEstimate(w, c.epfEe)); return o; };
+async function payRun() {
+  const m = S.payMonth || monthOf(todayMY()), L = slips(m), E = staff().filter(e => (!e.startDate || e.startDate <= m + '-31') && (!e.endDate || e.endDate >= m + '-01') && !L.some(p => p.employeeId === e.id));
+  for (const e of E) { const p = Object.assign({ employeeId: e.id, month: m, basic: e.salary, allowance: 0, overtime: 0, deduction: 0 }, slipFigures(e, e.salary, 0)); p.net = fromCents(slipNet(p)); await save('Payslips', p); }
+  toast(E.length + ' payslip' + (E.length === 1 ? '' : 's') + ' made: check them');
+}
+function slipForm(id) {
+  const p = S.rows.Payslips.get(id), e = S.rows.Employees.get(p.employeeId) || {};
+  openDlg(`<form id="slipform"><h3 id="dlgtitle">${esc(e.name || '')} · ${esc(p.month)}</h3>${p.paidDate ? `<p class="muted">Paid ${esc(p.paidDate)}. Changes here do not change that expense.</p>` : ''}
+    <div class="row" style="gap:8px;flex-wrap:wrap">${PAYC.map(([k, l]) => `<span style="flex:1 1 45%"><label for="p-${k}">${l}</label><input id="p-${k}" name="${k}" inputmode="decimal" value="${toCents(p[k]) / 100}"></span>`).join('')}</div>
+    <p class="muted" style="font-size:13px">EPF, SOCSO, EIS and PCB are estimates; type the official amounts if they differ. Overtime is left out of the estimates.</p>
+    <p class="row spread" style="font-size:18px"><b>Net pay</b><b id="p-net">${money(fromCents(slipNet(p)))}</b></p>
+    <input type="hidden" name="id" value="${esc(id)}">
+    <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button type="button" class="btn danger" data-act="delslip">Delete</button><button type="button" class="btn" data-act="recalc">Work out again</button><button type="button" class="btn" data-act="printslip" data-id="${id}">Print</button><span class="grow"></span>${p.paidDate ? '' : '<button type="button" class="btn" data-act="payslip" data-id="' + id + '">Pay</button>'}<button class="btn primary">Save</button></div></form>`);
+  const f = $('#slipform'), upd = () => { $('#p-net').innerHTML = money(fromCents(slipNet(Object.fromEntries(new FormData(f))))); }; f.addEventListener('input', upd);
+}
+function slipRecalc(b) {
+  const f = b.closest('form'), p = S.rows.Payslips.get(f.elements.id.value), e = S.rows.Employees.get(p.employeeId) || {}, o = slipFigures(e, num(f.elements.basic.value), num(f.elements.allowance.value));
+  Object.keys(o).forEach(k => { f.elements[k].value = toCents(o[k]) / 100; }); f.dispatchEvent(new Event('input'));
+}
+async function saveSlip(form, quiet) {
+  const d = Object.fromEntries(new FormData(form)), p = Object.assign({}, S.rows.Payslips.get(d.id)); PAYC.forEach(([k]) => { p[k] = fromCents(toCents(num(d[k]))); }); p.net = fromCents(slipNet(p));
+  if (slipNet(p) < 0) return toast('Net pay is below zero');
+  const r = await save('Payslips', p); if (!quiet) { dlg.close(); toast('Saved'); render(); } return r;
+}
+const salaryCat = () => (expCats().find(c => /salar|wage|gaji|staff|payroll/i.test(c.name)) || {}).id;
+function salForm(id) {
+  const A = accounts(); if (!A.length) return toast('Add an account first');
+  const m = S.payMonth || monthOf(todayMY()), p = id && S.rows.Payslips.get(id), st = statOf(slips(m)), amt = p ? slipNet(p) : st.epf + st.socso + st.eis + st.pcb;
+  openDlg(`<form id="salform"><h3 id="dlgtitle">${p ? 'Pay ' + esc((S.rows.Employees.get(p.employeeId) || {}).name || '') : 'Pay KWSP, PERKESO and LHDN'}</h3><p class="mid">${money(fromCents(amt))}</p>
+    <label for="py-date">Date</label><input id="py-date" type="date" name="date" required value="${todayMY()}">
+    <label for="py-cat">Category</label><select id="py-cat" name="categoryId" required>${opt(expCats(), salaryCat(), 'Choose…')}</select>
+    <label for="py-acc">Paid from</label><select id="py-acc" name="accountId">${opt(A, (A.find(a => !isCash(a)) || A[0]).id)}</select>
+    <input type="hidden" name="id" value="${esc(id || '')}"><input type="hidden" name="month" value="${m}">
+    <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save expense</button></div></form>`);
+}
+async function saveSal(form) {
+  const d = Object.fromEntries(new FormData(form)), p = d.id && S.rows.Payslips.get(d.id), st = statOf(slips(d.month));
+  if (p) {
+    const e = S.rows.Employees.get(p.employeeId) || {}, t = await save('Transactions', { kind: 'expense', date: d.date, amount: fromCents(slipNet(p)), categoryId: d.categoryId, accountId: d.accountId, shop: 'Salary ' + (e.name || ''), note: 'Net pay ' + p.month });
+    await save('Payslips', Object.assign({}, p, { paidDate: d.date, accountId: d.accountId, txId: t.id }));
+  } else await save('Transactions', { kind: 'expense', date: d.date, amount: fromCents(st.epf + st.socso + st.eis + st.pcb), categoryId: d.categoryId, accountId: d.accountId, shop: 'Statutory ' + d.month, note: `EPF ${fmt(fromCents(st.epf))}, SOCSO ${fmt(fromCents(st.socso))}, EIS ${fmt(fromCents(st.eis))}, PCB ${fmt(fromCents(st.pcb))}` });
+  dlg.close(); toast('Expense saved'); render();
+}
+function printSlip(id) {
+  const p = S.rows.Payslips.get(id), e = S.rows.Employees.get(p.employeeId) || {}, s = S.settings, r = (l, k) => `<tr><td>${l}</td><td style="text-align:right">${fmt(fromCents(c$(p, k)))}</td></tr>`;
+  const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print');
+  w.document.write(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Payslip ${esc(e.name || '')} ${esc(p.month)}</title><style>body{font:14px system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#111}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #ddd}h3{margin:18px 0 4px}.t td{font-weight:700;border-bottom:2px solid #111}</style>
+    ${s.logoThumb ? `<img src="${attr(s.logoThumb)}" alt="" style="max-height:56px">` : ''}<h2 style="margin:4px 0">${esc(s.businessName || '')}</h2><div>${esc(s.ssmNo || '')}</div><h1 style="font-size:20px">PAYSLIP · ${esc(p.month)}</h1>
+    <p><b>${esc(e.name || '')}</b>${e.position ? ' · ' + esc(e.position) : ''}<br>IC ${esc(e.icNo || '-')} · EPF ${esc(e.epfNo || '-')} · SOCSO ${esc(e.socsoNo || '-')} · Tax ${esc(e.taxNo || '-')}</p>
+    <h3>Earnings</h3><table>${r('Basic', 'basic')}${r('Allowances', 'allowance')}${r('Overtime', 'overtime')}</table>
+    <h3>Deductions</h3><table>${r('EPF', 'epfEe')}${r('SOCSO', 'socsoEe')}${r('EIS', 'eisEe')}${r('PCB / MTD', 'pcb')}${r('Other', 'deduction')}</table>
+    <table style="margin-top:12px" class="t"><tr><td>NET PAY</td><td style="text-align:right">${fmt(fromCents(slipNet(p)))}</td></tr></table>
+    <h3>Employer pays</h3><table>${r('EPF', 'epfEr')}${r('SOCSO', 'socsoEr')}${r('EIS', 'eisEr')}</table>${p.paidDate ? `<p>Paid ${esc(p.paidDate)}${e.bankAccount ? ' to ' + esc(e.bankAccount) : ''}</p>` : ''}<script>onload=()=>print()<\/script>`);
+  w.document.close();
+}
+
+/* --- stock: count products in and out; purchases stay expenses in the reports --- */
+const stockData = () => ({ items: alive('Items'), moves: alive('StockMoves'), invoices: alive('Invoices'), lines: alive('InvoiceLines') });
+const lowStock = () => { const L = stockLevels(stockData()); return alive('Items').filter(x => L[x.id] && x.reorderLevel !== '' && x.reorderLevel != null && L[x.id].qty <= Number(x.reorderLevel)); };
+function viewStock() {
+  const L = stockLevels(stockData()), I = alive('Items').filter(x => L[x.id]).sort((a, b) => a.name.localeCompare(b.name)), low = new Set(lowStock().map(x => x.id));
+  const M = alive('StockMoves').sort((a, b) => String(b.date).localeCompare(a.date)).slice(0, 30), tot = I.reduce((a, x) => a + L[x.id].value, 0);
+  if (!I.length) return `<div class="card"><h2>Stock</h2><p class="empty">No items count stock yet. Open an item in Items and tick “Count stock for this item”.</p></div>`;
+  return `<div class="bento"><section class="card"><h2>Stock value</h2><div class="mid">${money(fromCents(tot))}</div><p class="muted" style="font-size:13px">At average cost · ${low.size ? `<b>${low.size} low</b>` : 'none low'}</p>
+    <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn primary" data-act="stockmove" data-id="in">+ Stock in</button><button class="btn" data-act="stockmove" data-id="adj">Adjust</button></div></section>
+  <section class="card span2"><h2>On hand</h2><ul class="list">${I.map(x => `<li><button class="item" data-act="stockmove" data-id="in:${x.id}"><span class="grow"><b>${esc(x.name)}</b><br><span class="muted" style="font-size:13px">${L[x.id].avg ? 'avg ' + money(fromCents(L[x.id].avg)) + ' each' : 'no cost yet'}${x.reorderLevel !== '' && x.reorderLevel != null ? ' · warn at ' + esc(x.reorderLevel) : ''}</span></span>
+    <span style="text-align:right"><b>${L[x.id].qty}</b><br>${low.has(x.id) ? '<span class="pill p-coral">Low</span>' : `<span class="muted" style="font-size:13px">${money(fromCents(L[x.id].value))}</span>`}</span></button></li>`).join('')}</ul></section>
+  <section class="card span2"><h2>Latest moves</h2>${M.length ? `<ul class="list">${M.map(m => `<li><button class="item" data-act="stockedit" data-id="${m.id}"><span class="grow"><b>${esc((S.rows.Items.get(m.itemId) || {}).name || '?')}</b><br><span class="muted" style="font-size:13px">${esc(m.date)}${m.note ? ' · ' + esc(m.note) : ''}</span></span><b>${m.qty > 0 ? '+' : ''}${esc(m.qty)}</b></button></li>`).join('')}</ul>` : '<p class="muted">Sales on issued invoices take stock out by themselves.</p>'}</section></div>`;
+}
+function stockForm(arg, id) {
+  const m = id ? S.rows.StockMoves.get(id) : { date: todayMY() }, [mode, itemId] = id ? [m.qty < 0 || m.unitCost === '' ? 'adj' : 'in', m.itemId] : String(arg).split(':'), adj = mode === 'adj';
+  const I = alive('Items').filter(x => x.trackStock === 'true').sort((a, b) => a.name.localeCompare(b.name));
+  openDlg(`<form id="stockform"><h3 id="dlgtitle">${adj ? 'Adjust stock' : 'Stock in'}</h3><p class="muted" style="margin:0">${adj ? 'Use minus for broken, lost or own use (e.g. -2).' : 'Record what you bought. Pay for it as an expense or bill as usual.'}</p>
+    <label for="s-item">Item</label><select id="s-item" name="itemId" required>${opt(I, itemId || m.itemId, 'Choose…')}</select>
+    <label for="s-date">Date</label><input id="s-date" type="date" name="date" required value="${esc(m.date)}">
+    <label for="s-q">Quantity</label><input id="s-q" name="qty" inputmode="decimal" required value="${esc(m.qty || '')}">
+    ${adj ? '' : `<label for="s-c">Cost each (RM)</label><input id="s-c" name="unitCost" inputmode="decimal" value="${esc(m.unitCost || '')}">`}
+    <label for="s-n">Note</label><input id="s-n" name="note" maxlength="200" value="${esc(m.note || '')}">
+    <input type="hidden" name="id" value="${esc(id || '')}"><input type="hidden" name="mode" value="${mode}">
+    <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delmove">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
+}
+async function saveStock(form) {
+  const d = Object.fromEntries(new FormData(form)), q = num(d.qty), adj = d.mode === 'adj';
+  if (!q || (!adj && q < 0)) return toast('Type the quantity');
+  await save('StockMoves', Object.assign({}, S.rows.StockMoves.get(d.id) || {}, { itemId: d.itemId, date: d.date, qty: q, unitCost: adj || d.unitCost === '' ? '' : fromCents(toCents(num(d.unitCost))), note: d.note.trim() }));
+  dlg.close(); toast('Saved'); render();
+}
+
+/* --- time and trips: bill hours to a customer; claim kilometres as an expense --- */
+const works = () => alive('WorkLogs').sort((a, b) => String(b.date).localeCompare(a.date));
+function viewWork() {
+  const W = works(), m = monthOf(todayMY()), f = S.workFilter || 'open', open = w => w.type === 'trip' ? !w.txId : !w.invoiceId;
+  const list = W.filter(w => f === 'all' || open(w)), mon = W.filter(w => monthOf(w.date) === m), sum = (L, k) => L.reduce((a, w) => a + (Number(w[k]) || 0), 0);
+  const unbilled = W.filter(w => w.type === 'time' && !w.invoiceId), unclaimed = W.filter(w => w.type === 'trip' && !w.txId), byCust = {};
+  unbilled.forEach(w => { byCust[w.customerId] = (byCust[w.customerId] || 0) + workValue(w); });
+  return `<div class="bento">
+  <section class="card"><h2>This month</h2><div class="mid">${+sum(mon.filter(w => w.type === 'time'), 'hours').toFixed(2)} h · ${+sum(mon.filter(w => w.type === 'trip'), 'km').toFixed(1)} km</div>
+    <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn primary" data-act="worklog" data-id="time">+ Time</button><button class="btn primary" data-act="worklog" data-id="trip">+ Trip</button></div></section>
+  <section class="card"><h2>Not billed yet</h2>${Object.keys(byCust).length ? hbars(Object.entries(byCust).map(([c, v]) => ({ label: customer(c).name, v, id: c, sub: 'Tap to make an invoice' })), { act: 'billtime' }) : '<p class="muted">No unbilled hours.</p>'}</section>
+  <section class="card"><h2>Trips not claimed</h2><div class="mid">${money(fromCents(unclaimed.reduce((a, w) => a + workValue(w), 0)))}</div><p class="muted" style="font-size:13px">${unclaimed.length} trip${unclaimed.length === 1 ? '' : 's'} · ${+sum(unclaimed, 'km').toFixed(1)} km</p>${unclaimed.length ? '<button class="btn" data-act="claimtrips">Claim as expense</button>' : ''}</section>
+  <section class="card span2"><div class="chips" role="group" aria-label="Filter" style="margin-bottom:8px">${[['open', 'Not billed or claimed'], ['all', 'All']].map(([k, l]) => `<button class="btn ${f === k ? 'primary' : ''}" aria-pressed="${f === k}" data-act="wfilter" data-id="${k}">${l}</button>`).join('')}</div>
+    ${list.length ? `<ul class="list">${list.map(w => `<li><button class="item" data-act="worklog" data-id="${w.id}"><span class="grow"><b>${w.type === 'trip' ? '🚗 ' + esc(w.km) + ' km' : '⏱ ' + esc(w.hours) + ' h'}</b> · ${esc(w.customerId ? customer(w.customerId).name : w.note || '')}<br><span class="muted" style="font-size:13px">${esc(w.date)}${w.project ? ' · ' + esc(w.project) : ''}${w.note && w.customerId ? ' · ' + esc(w.note) : ''}</span></span>
+      <span style="text-align:right"><b>${money(fromCents(workValue(w)))}</b><br>${open(w) ? '' : `<span class="pill p-lime">${w.type === 'trip' ? 'Claimed' : 'Billed'}</span>`}</span></button></li>`).join('')}</ul>` : '<p class="empty">Nothing here. Tap + Time or + Trip.</p>'}</section></div>`;
+}
+function workForm(idOrType) {
+  const w = S.rows.WorkLogs.get(idOrType) || { type: idOrType, date: todayMY(), rate: idOrType === 'trip' ? S.settings.mileageRate || 0.6 : S.settings.hourlyRate || '' }, trip = w.type === 'trip', done = trip ? w.txId : w.invoiceId;
+  const C = alive('Customers').sort((a, b) => a.name.localeCompare(b.name));
+  openDlg(`<form id="workform"><h3 id="dlgtitle">${trip ? 'Trip' : 'Time'}</h3>${done ? `<p class="muted">Already ${trip ? 'claimed' : 'billed'}; changes do not change that ${trip ? 'expense' : 'invoice'}.</p>` : ''}
+    <label for="w-date">Date</label><input id="w-date" type="date" name="date" required value="${esc(w.date)}">
+    <label for="w-q">${trip ? 'Kilometres' : 'Hours'}</label><input id="w-q" class="amount" name="q" inputmode="decimal" required value="${esc(trip ? w.km || '' : w.hours || '')}" placeholder="${trip ? 'e.g. 42' : 'e.g. 1.5'}">
+    <label for="w-rate">${trip ? 'Rate per km (RM)' : 'Rate per hour (RM)'}</label><input id="w-rate" name="rate" inputmode="decimal" required value="${esc(w.rate)}">
+    <label for="w-cust">Customer${trip ? ' (optional)' : ''}</label><select id="w-cust" name="customerId" ${trip ? '' : 'required'}>${opt(C, w.customerId, trip ? 'None' : 'Choose…')}</select>
+    ${projField(w.project)}
+    <label for="w-note">${trip ? 'From / to' : 'What was done'}</label><input id="w-note" name="note" maxlength="200" value="${esc(w.note || '')}">
+    <input type="hidden" name="id" value="${esc(w.id || '')}"><input type="hidden" name="type" value="${w.type}">
+    <div class="row" style="margin-top:18px;gap:8px">${w.id ? '<button type="button" class="btn danger" data-act="delwork">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
+}
+async function saveWork(form) {
+  const d = Object.fromEntries(new FormData(form)), q = num(d.q), rate = num(d.rate), trip = d.type === 'trip';
+  if (!(q > 0) || !(rate >= 0)) return toast(trip ? 'Type the kilometres' : 'Type the hours');
+  await save('WorkLogs', Object.assign({}, S.rows.WorkLogs.get(d.id) || {}, { type: d.type, date: d.date, customerId: d.customerId, project: (d.project || '').trim(), note: d.note.trim(), rate: fromCents(toCents(rate)) }, trip ? { km: q, hours: '' } : { hours: q, km: '' }));
+  dlg.close(); toast('Saved'); render();
+}
+// all unbilled hours of one customer become one draft invoice, a line per log
+async function billTime(custId) {
+  const L = works().filter(w => w.type === 'time' && !w.invoiceId && w.customerId === custId).reverse(), c = customer(custId), today = todayMY(); if (!L.length) return;
+  if (!confirm(`Make a draft invoice for ${c.name}: ${L.length} entr${L.length === 1 ? 'y' : 'ies'}, ${fmt(fromCents(L.reduce((a, w) => a + workValue(w), 0)))}?`)) return;
+  const r = await save('Invoices', { customerId: custId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: 0, docStatus: 'draft', project: L[0].project || '' }, true);
+  for (const w of L) { await save('InvoiceLines', { invoiceId: r.id, description: w.date + (w.note ? ' · ' + w.note : '') + ' (hours)', qty: +w.hours, unitPrice: +w.rate, amount: fromCents(workValue(w)) }, true); await save('WorkLogs', Object.assign({}, w, { invoiceId: r.id }), true); }
+  const st = docState(r, linesOf(r.id), []); await save('Invoices', Object.assign({}, S.rows.Invoices.get(r.id), { subtotal: st.subtotal, total: st.total }));
+  toast('Draft invoice made: check it, then issue'); docView(r.id);
+}
+// unclaimed trips become one expense, paid from the account chosen
+function claimForm() {
+  const L = works().filter(w => w.type === 'trip' && !w.txId), A = accounts(), C = expCats(), tot = L.reduce((a, w) => a + workValue(w), 0);
+  if (!A.length) return toast('Add an account first');
+  const travel = (C.find(c => /travel|mileage|petrol|transport|fuel/i.test(c.name)) || {}).id;
+  openDlg(`<form id="claimform"><h3 id="dlgtitle">Claim ${L.length} trip${L.length === 1 ? '' : 's'}</h3><p class="mid">${fmt(fromCents(tot))}</p><p class="muted">${+L.reduce((a, w) => a + (+w.km || 0), 0).toFixed(1)} km · saved as one expense</p>
+    <label for="cl-date">Date</label><input id="cl-date" type="date" name="date" required value="${todayMY()}">
+    <label for="cl-cat">Category</label><select id="cl-cat" name="categoryId" required>${opt(C, travel, 'Choose…')}</select>
+    <label for="cl-acc">Paid from</label><select id="cl-acc" name="accountId">${opt(A, (A.find(isCash) || A[0]).id)}</select>
+    <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save expense</button></div></form>`);
+}
+async function saveClaim(form) {
+  const d = Object.fromEntries(new FormData(form)), L = works().filter(w => w.type === 'trip' && !w.txId), tot = L.reduce((a, w) => a + workValue(w), 0); if (!tot) return;
+  const proj = [...new Set(L.map(w => w.project).filter(Boolean))];
+  const t = await save('Transactions', { kind: 'expense', date: d.date, amount: fromCents(tot), categoryId: d.categoryId, accountId: d.accountId, shop: 'Mileage claim', note: L.length + ' trips, ' + +L.reduce((a, w) => a + (+w.km || 0), 0).toFixed(1) + ' km', project: proj.length === 1 ? proj[0] : '' }, true);
+  for (const w of L) await save('WorkLogs', Object.assign({}, w, { txId: t.id }), true);
+  dlg.close(); toast('Mileage claim saved'); render();
+}
+
 /* --- PDF and WhatsApp (need internet) --- */
 async function docPdf(id, share, kind) {
   if (pending(id) || linesOf(id).some(l => pending(l.id))) { await sync(); if (pending(id)) throw new Error('Could not sync yet — try again when online'); }
@@ -1259,6 +1471,10 @@ function itemForm(id) {
     <label for="i-p">Unit price (RM)</label><input id="i-p" name="unitPrice" inputmode="decimal" value="${x.unitPrice != null ? toCents(x.unitPrice) / 100 : ''}">
     <label for="i-k">Kind</label><select id="i-k" name="kind"><option value="service" ${x.kind !== 'product' ? 'selected' : ''}>Service</option><option value="product" ${x.kind === 'product' ? 'selected' : ''}>Product</option></select>
     <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="active" style="width:22px;min-height:22px" ${x.active !== 'false' ? 'checked' : ''}> Show in invoice lines</label>
+    <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="trackStock" style="width:22px;min-height:22px" ${x.trackStock === 'true' ? 'checked' : ''}> Count stock for this item</label>
+    <div class="row" style="gap:8px"><span class="grow"><label for="i-oq">Opening qty</label><input id="i-oq" name="openingQty" inputmode="decimal" value="${esc(x.openingQty || '')}" placeholder="0"></span>
+      <span class="grow"><label for="i-cp">Cost each (RM)</label><input id="i-cp" name="costPrice" inputmode="decimal" value="${esc(x.costPrice || '')}" placeholder="0.00"></span>
+      <span class="grow"><label for="i-rl">Warn at</label><input id="i-rl" name="reorderLevel" inputmode="decimal" value="${esc(x.reorderLevel || '')}" placeholder="e.g. 5"></span></div>
     <input type="hidden" name="id" value="${esc(id || '')}">
     <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delitem">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
@@ -1266,7 +1482,7 @@ const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business t
   ['bankDetails', 'Bank details on invoices'], ['invoicePrefix', 'Invoice prefix'], ['quotePrefix', 'Quotation prefix'], ['defaultTerms', 'Default payment terms (days)'], ['invoiceNote', 'Note at the bottom of invoices'],
   ['fyEnd', 'Financial year end (MM-DD)'], ['tin', 'TIN (e-Invoice)'], ['msic', 'MSIC code (e-Invoice)'], ['sstNo', 'SST registration no.'],
   ['#', 'Approvals and reports'], ['approvalMode', 'Approvals'], ['framework', 'Reporting standard'], ['eclRates', 'MFRS expected credit loss % (not due, 1–30, 31–60, 61–90, over 90 days)'], ['transitionDate', 'MFRS transition date (optional)'],
-  ['taxRate', 'Tax set-aside rate % (estimate; ask your tax agent)'],
+  ['taxRate', 'Tax set-aside rate % (estimate; ask your tax agent)'], ['hourlyRate', 'Hourly rate for time (RM)'], ['mileageRate', 'Mileage rate per km (RM)'],
   ['#', 'Reminders'], ['digestEmail', 'Morning email (8am, only when something is due)'], ['waTemplateFriendly', 'WhatsApp reminder · friendly'], ['waTemplateFirm', 'WhatsApp reminder · firm'], ['waTemplateFinal', 'WhatsApp reminder · final']];
 const BTYPES = { sole: 'Sole proprietor', partnership: 'Partnership', sdnbhd: 'Sdn Bhd' };
 const NATURES = { '': '— choose —', retail: 'Retail shop', online: 'Online selling', fnb: 'Food and drink', catering: 'Catering and bakery', services: 'Services', professional: 'Professional (consulting, design, IT)', beauty: 'Beauty and wellness', education: 'Education and tuition', trading: 'Trading and wholesale', manufacturing: 'Manufacturing', construction: 'Construction and renovation', transport: 'Transport and delivery', agriculture: 'Agriculture', property: 'Property and rental', other: 'Other' };
@@ -1321,6 +1537,12 @@ const ACT = {
   newcn: id => docForm('Invoices', null, { docType: 'credit', refId: id }), newdn: id => docForm('Invoices', null, { docType: 'debit', refId: id }),
   usecredit: id => useCreditForm(id), refund: id => refundForm(id), receipt: id => makeReceipt(id), dorder: id => openPdf(id, 'do'),
   partbill: id => partBill(id), billrest: id => partBill(id, true),
+  emp: id => empForm(id), delemp: (_, b) => softDelete('Employees', b.closest('form').elements.id.value, 'staff'), payrun: () => payRun(), slip: id => slipForm(id), recalc: (_, b) => slipRecalc(b),
+  delslip: (_, b) => softDelete('Payslips', b.closest('form').elements.id.value, 'payslip'), printslip: id => printSlip(id), payslip: async (id, b) => { if (await saveSlip(b.closest('form'), true)) salForm(id); }, paystat: () => salForm(),
+  paymonth: id => { S.payMonth = addMonths(S.payMonth || monthOf(todayMY()), +id); render(); },
+  stockmove: id => stockForm(id), stockedit: id => stockForm(null, id), delmove: (_, b) => softDelete('StockMoves', b.closest('form').elements.id.value, 'move'),
+  worklog: id => workForm(id), wfilter: id => { S.workFilter = id; render(); }, billtime: id => billTime(id), claimtrips: () => claimForm(),
+  delwork: (_, b) => softDelete('WorkLogs', b.closest('form').elements.id.value, 'entry'),
   convert: id => convertQuote(id), pdf: id => openPdf(id), wa: id => sendWa(id),
   copywa: () => navigator.clipboard.writeText(S.waMsg || '').then(() => toast('Copied'), () => toast('Could not copy')),
   cust: id => custForm(id), item: id => itemForm(id), profile: () => profileForm(),
@@ -1339,9 +1561,9 @@ ST.open = ['p-amber', 'To pay'];
 const expCats = () => alive('Categories').filter(c => c.kind === 'expense').sort((a, b) => a.name.localeCompare(b.name));
 
 function viewExpensesTabs() {
-  const tab = S.expTab || 'expenses', tabs = [['expenses', 'Expenses'], ['bills', 'Bills'], ['recurring', 'Recurring'], ['suppliers', 'Suppliers'], ['budget', 'Budget']];
+  const tab = S.expTab || 'expenses', tabs = [['expenses', 'Expenses'], ['bills', 'Bills'], ['recurring', 'Recurring'], ['suppliers', 'Suppliers'], ['budget', 'Budget'], ['payroll', 'Payroll']];
   return `<div class="chips" role="tablist" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="btn ${tab === k ? 'primary' : ''}" role="tab" aria-selected="${tab === k}" data-act="etab" data-id="${k}">${l}</button>`).join('')}</div>`
-    + ({ expenses: viewExpenses, bills: viewBills, recurring: viewRecurring, suppliers: viewSuppliers, budget: viewBudget })[tab]();
+    + ({ expenses: viewExpenses, bills: viewBills, recurring: viewRecurring, suppliers: viewSuppliers, budget: viewBudget, payroll: viewPayroll })[tab]();
 }
 const monthNav = m => `<div class="row spread" style="margin-bottom:10px"><button class="iconbtn" aria-label="Previous month" data-month="-1">‹</button><b>${new Date(m + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}</b><button class="iconbtn" aria-label="Next month" data-month="1">›</button></div>`;
 const billRow = b => { const s = bst(b); return `<li><button class="item" data-act="bill" data-id="${b.id}">${av(b.createdBy)}<span class="grow"><b>${esc(supplier(b.supplierId).name)}</b>${b.number ? ' · ' + esc(b.number) : ''}<br><span class="muted" style="font-size:13px">Bill ${esc(b.billDate)} · due ${esc(b.dueDate || '—')} · ${esc((cat(b.categoryId) || {}).name || 'No category')}</span></span>
@@ -1552,7 +1774,8 @@ function alertsData() {
   const late = invoices().map(i => ({ i, s: inv(i) })).filter(x => x.s.shown === 'overdue');
   const due = bills().map(b => ({ b, s: bst(b) })).filter(x => ['open', 'partPaid', 'overdue'].includes(x.s.shown) && x.b.dueDate && x.b.dueDate <= addDays(today, 3));
   const budget = [{ id: '', name: 'Whole business' }].concat(expCats()).map(c => ({ c, b: budgetOf(c.id, m), s: spentOf(c.id, m) })).filter(x => x.b > 0 && x.s / x.b >= 0.85);
-  return { approve, mine, rejected, late, due, budget, count: approve.length + late.length + due.length + budget.length + rejected.length };
+  const low = lowStock();
+  return { approve, mine, rejected, late, due, budget, low, count: approve.length + late.length + due.length + budget.length + rejected.length + low.length };
 }
 function viewAlerts() {
   const A = alertsData(), sec = (t, list, row) => list.length ? `<section class="card span2"><h2>${t}</h2><ul class="list">${list.map(row).join('')}</ul></section>` : '';
@@ -1563,7 +1786,8 @@ function viewAlerts() {
     + sec('Rejected', A.rejected, x => entry(x, `<button class="btn" data-act="${x.table === 'Bills' ? 'editbill' : 'editx'}" data-id="${x.r.id}">Fix &amp; resend</button>`))
     + sec('Overdue invoices', A.late, x => `<li><span class="grow"><b>${esc(docNo(x.i))}</b> · ${esc(customer(x.i.customerId).name)}<br><span class="muted" style="font-size:13px">due ${esc(x.i.dueDate)}${+x.i.reminderCount ? ' · reminded ' + x.i.reminderCount + '×, last ' + esc(String(x.i.lastReminderAt).slice(0, 10)) : ''}</span></span><b>${money(x.s.balance)}</b><button class="btn primary" data-act="remind" data-id="${x.i.id}">Remind</button></li>`)
     + sec('Bills due in 3 days or overdue', A.due, x => `<li><button class="item" data-act="bill" data-id="${x.b.id}"><span class="grow"><b>${esc(supplier(x.b.supplierId).name)}</b><br><span class="muted" style="font-size:13px">due ${esc(x.b.dueDate)}</span></span><b>${money(x.s.balance)}</b>${pill(x.s.shown)}</button></li>`)
-    + sec('Budget this month', A.budget, x => `<li><button class="item" data-act="gobudget"><span class="grow"><b>${esc(x.c.name)}</b><br><span class="muted" style="font-size:13px">${fmt(x.s)} of ${fmt(x.b)}</span></span><span class="pill p-${budgetTone(x.s / x.b * 100)}">${Math.round(x.s / x.b * 100)}%</span></button></li>`);
+    + sec('Budget this month', A.budget, x => `<li><button class="item" data-act="gobudget"><span class="grow"><b>${esc(x.c.name)}</b><br><span class="muted" style="font-size:13px">${fmt(x.s)} of ${fmt(x.b)}</span></span><span class="pill p-${budgetTone(x.s / x.b * 100)}">${Math.round(x.s / x.b * 100)}%</span></button></li>`)
+    + sec('Stock running low', A.low, x => `<li><button class="item" data-act="stockmove" data-id="in:${x.id}"><span class="grow"><b>${esc(x.name)}</b><br><span class="muted" style="font-size:13px">warn at ${esc(x.reorderLevel)}</span></span><span class="pill p-coral">${stockLevels(stockData())[x.id].qty} left</span></button></li>`);
   return `<div class="bento">${body || '<section class="card span2 empty"><h3>All clear</h3><p>Nothing needs you right now.</p></section>'}</div>`;
 }
 const LOGF = { all: ['All', () => true], create: ['Added', a => a === 'create'], update: ['Edited', a => a === 'update' || a === 'reminder'], delete: ['Deleted', a => a === 'delete' || a === 'restore' || a === 'purge'], approvals: ['Approvals', a => ['approve', 'reject', 'question'].includes(a)] };
@@ -2076,6 +2300,12 @@ document.addEventListener('submit', async e => {
   if (which === 'profform') return saveProfile(f);
   if (which === 'bizform') return saveBiz(f);
   if (which === 'creditform') return saveCredit(f);
+  if (which === 'workform') return saveWork(f);
+  if (which === 'stockform') return saveStock(f);
+  if (which === 'empform') return saveEmp(f);
+  if (which === 'slipform') return saveSlip(f);
+  if (which === 'salform') return saveSal(f);
+  if (which === 'claimform') return saveClaim(f);
   if (which === 'refundform') return saveRefund(f);
   if (which === 'billform') return saveBill(f);
   if (which === 'bpayform') return saveBillPay(f);
@@ -2093,7 +2323,7 @@ document.addEventListener('submit', async e => {
   if (which === 'recform') { const amt = num(d.amount); if (!(amt > 0)) return toast('Enter an amount above 0'); if (d.endDate && d.endDate < d.nextDate) return toast('End date is before the next date');
     await save('Recurring', Object.assign({}, d.id ? S.rows.Recurring.get(d.id) : {}, { name: d.name.trim(), kind: d.kind, amount: fromCents(toCents(amt)), frequency: d.frequency, nextDate: d.nextDate, endDate: d.endDate, anchorDay: +d.nextDate.slice(8), categoryId: d.categoryId, accountId: d.accountId })); }
   if (which === 'partyform') { if (d.terms !== '' && !(+d.terms >= 0)) return toast('Terms must be 0 or more days'); await save(d.table, Object.assign({}, d.id ? S.rows[d.table].get(d.id) : {}, { name: d.name.trim(), phone: d.phone.replace(/[^\d+]/g, ''), email: d.email.trim(), address: d.address.trim(), terms: +d.terms || 0, tin: d.tin.trim(), regNo: d.regNo.trim() })); }
-  if (which === 'itemform') { const p = num(d.unitPrice); if (!(p >= 0)) return toast('Price must be a number'); await save('Items', Object.assign({}, d.id ? S.rows.Items.get(d.id) : {}, { name: d.name.trim(), unitPrice: fromCents(toCents(p)), kind: d.kind, active: d.active ? 'true' : 'false' })); }
+  if (which === 'itemform') { const p = num(d.unitPrice); if (!(p >= 0)) return toast('Price must be a number'); await save('Items', Object.assign({}, d.id ? S.rows.Items.get(d.id) : {}, { name: d.name.trim(), unitPrice: fromCents(toCents(p)), kind: d.kind, active: d.active ? 'true' : 'false', trackStock: d.trackStock ? 'true' : 'false', openingQty: d.openingQty === '' ? '' : num(d.openingQty), costPrice: d.costPrice === '' ? '' : fromCents(toCents(num(d.costPrice))), reorderLevel: d.reorderLevel === '' ? '' : num(d.reorderLevel) })); }
   if (which === 'accform') { const ob = Number(String(d.openingBalance).replace(',', '.')); if (!isFinite(ob)) return toast('Opening balance must be a number'); await save('Accounts', Object.assign({}, d.id ? S.rows.Accounts.get(d.id) : {}, { name: d.name.trim(), type: d.type, openingBalance: fromCents(toCents(ob)), order: +d.order || 0 })); }
   if (which === 'catform') await save('Categories', Object.assign({}, d.id ? S.rows.Categories.get(d.id) : {}, { name: d.name.trim(), kind: d.kind, group: d.group }));
   dlg.close(); toast('Saved');
