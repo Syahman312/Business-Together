@@ -188,7 +188,7 @@ function effect(t, accId) {
   const c = toCents(t.amount);
   switch (t.kind) {
     case 'income': case 'ownerCapital': return t.accountId === accId ? c : 0;
-    case 'expense': case 'ownerDraw': case 'assetBuy': return t.accountId === accId ? -c : 0;
+    case 'expense': case 'ownerDraw': case 'assetBuy': case 'refund': return t.accountId === accId ? -c : 0;   // 'credit' (a credit note used on an invoice) moves no money
     case 'assetSell': return t.accountId === accId ? c : 0;
     case 'transfer': return (t.accountId === accId ? -c : 0) + (t.toAccountId === accId ? c : 0);
   }
@@ -201,11 +201,15 @@ function balance(acc, txs) { return fromCents(toCents(acc.openingBalance) + txs.
 function monthTotals(txs, month, invoices, bills) {
   let inc = 0, exp = 0;
   txs.filter(t => live(t) && monthOf(t.date) === month).forEach(t => { if (t.kind === 'income' && !t.invoiceId) inc += toCents(t.amount); if (t.kind === 'expense' && !t.billId) exp += toCents(t.amount); });
-  (invoices || []).filter(i => live(i) && issued(i) && monthOf(i.issueDate) === month).forEach(i => { inc += toCents(i.total); });
+  (invoices || []).filter(i => live(i) && issued(i) && monthOf(i.issueDate) === month).forEach(i => { inc += sgn(i) * toCents(i.total); });
   (bills || []).filter(b => live(b) && b.docStatus !== 'void' && monthOf(b.billDate) === month).forEach(b => { exp += toCents(b.total); });
   return { revenue: fromCents(inc), expenses: fromCents(exp), net: fromCents(inc - exp) };
 }
 const issued = i => i.docStatus !== 'draft' && i.docStatus !== 'void';
+// a credit note takes sales away; a debit note adds like an invoice
+const sgn = i => i.docType === 'credit' ? -1 : 1;
+// what counts against a document (same as usedBy in Code.gs): payments and credits for an invoice or debit note; uses and refunds for a credit note
+const usedBy = (d, t) => d.docType === 'credit' ? t.creditId === d.id && (t.kind === 'credit' || t.kind === 'refund') : t.invoiceId === d.id && (t.kind === 'income' || t.kind === 'credit');
 const lineAmount = (qty, price) => fromCents(Math.round((Number(qty) || 0) * toCents(price)));
 // same rule as docState() in Code.gs: totals and status come from lines and payments
 function docState(doc, lines, pays) {
@@ -273,7 +277,9 @@ function leaseAt(l, d) {
 const daysBetween = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 864e5);
 function owedAt(D, d) {
   const paidBy = (key, id, kind) => D.txs.filter(t => live(t) && t[key] === id && t.kind === kind && t.date <= d).reduce((s, t) => s + toCents(t.amount), 0);
-  const ar = D.invoices.filter(i => live(i) && issued(i) && i.issueDate <= d).map(i => ({ doc: i, bal: toCents(i.total) - paidBy('invoiceId', i.id, 'income'), late: i.dueDate ? daysBetween(i.dueDate, d) : 0 })).filter(x => x.bal);
+  const used = i => D.txs.filter(t => live(t) && t.date <= d && usedBy(i, t)).reduce((s, t) => s + toCents(t.amount), 0);
+  // a credit note not yet used or refunded is money owed back to the customer: a negative receivable
+  const ar = D.invoices.filter(i => live(i) && issued(i) && i.issueDate <= d).map(i => ({ doc: i, bal: sgn(i) * (toCents(i.total) - used(i)), late: i.dueDate && i.docType !== 'credit' ? daysBetween(i.dueDate, d) : 0 })).filter(x => x.bal);
   const ap = D.bills.filter(b => live(b) && b.docStatus !== 'void' && b.billDate <= d).map(b => ({ doc: b, bal: toCents(b.total) - paidBy('billId', b.id, 'expense'), late: b.dueDate ? daysBetween(b.dueDate, d) : 0 })).filter(x => x.bal);
   return { ar, ap };
 }
@@ -287,7 +293,7 @@ function provisionAt(D, d, fw) {
 function profitLoss(D, from, to, fw) {
   const inP = d => d >= from && d <= to, C = id => D.cats[id] || {}, o = { revenue: 0, cos: 0, otherIncome: 0, opex: {}, dep: 0, impair: 0, finance: 0, tax: 0, disposal: 0 };
   const exp = (catId, c) => { const g = C(catId).group; if (g === 'costOfSales') o.cos += c; else if (g === 'finance') o.finance += c; else if (g === 'tax') o.tax += c; else { const n = C(catId).name || 'Other expenses'; o.opex[n] = (o.opex[n] || 0) + c; } };
-  D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).forEach(i => o.revenue += toCents(i.total));
+  D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).forEach(i => o.revenue += sgn(i) * toCents(i.total));
   D.txs.filter(t => live(t) && inP(t.date)).forEach(t => {
     if (t.kind === 'income' && !t.invoiceId) { if (!t.categoryId || /^sales$/i.test(C(t.categoryId).name || '')) o.revenue += toCents(t.amount); else o.otherIncome += toCents(t.amount); }
     if (t.kind === 'expense' && !t.billId) exp(t.categoryId, toCents(t.amount));
@@ -335,7 +341,7 @@ function cashFlow(D, from, to, fw) {
   const o = { customers: 0, otherIn: 0, suppliers: 0, interest: 0, tax: 0, cards: 0, assetBuy: 0, assetSell: 0, capital: 0, drawings: 0, loans: 0, lease: 0 };
   D.txs.filter(t => live(t) && t.date >= from && t.date <= to).forEach(t => {
     const e = [...cash].reduce((s, id) => s + effect(t, id), 0); if (!e) return;
-    const k = t.kind === 'income' ? (t.invoiceId || !t.categoryId || /^sales$/i.test(C(t.categoryId).name || '') ? 'customers' : 'otherIn')
+    const k = t.kind === 'refund' ? 'customers' : t.kind === 'income' ? (t.invoiceId || !t.categoryId || /^sales$/i.test(C(t.categoryId).name || '') ? 'customers' : 'otherIn')
       : t.kind === 'expense' ? (C(t.categoryId).group === 'finance' ? 'interest' : C(t.categoryId).group === 'tax' ? 'tax' : 'suppliers')
       : t.kind === 'assetBuy' ? 'assetBuy' : t.kind === 'assetSell' ? 'assetSell' : t.kind === 'ownerCapital' ? 'capital' : t.kind === 'ownerDraw' ? 'drawings'
       : type(cash.has(t.accountId) ? t.toAccountId : t.accountId) === 'loan' ? 'loans' : 'cards';
@@ -450,7 +456,7 @@ const CONFIG = {
 };
 
 /* ================= state ================= */
-const TABLES = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes'];
+const TABLES = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes', 'WorkLogs', 'StockMoves', 'Employees', 'Payslips'];
 const S = { rows: Object.fromEntries(TABLES.map(t => [t, new Map()])), members: [], settings: {}, me: null, session: null, outbox: [], sync: { state: 'idle', last: '', error: '', fails: 0 }, month: monthOf(todayMY()) };
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -769,7 +775,7 @@ function viewHome() {
   const open = I.map(inv).filter(x => ['sent', 'partPaid', 'overdue'].includes(x.shown)), late = open.filter(x => x.shown === 'overdue');
   const cash = fromCents(A.filter(isCash).reduce((s, a) => s + toCents(balance(a, T)), 0));
   const diff = (a, b, good) => { const d = fromCents(toCents(a) - toCents(b)); return `<span class="${(d >= 0) === good ? 'pos' : 'neg'}">${d >= 0 ? '+' : ''}${fmt(d)}</span> vs last month`; };
-  const latest = T.filter(t => !t.deletedAt).slice().sort((a, b) => String(b.updatedAt).localeCompare(a.updatedAt)).slice(0, 8);
+  const latest = T.filter(t => !t.deletedAt && t.kind !== 'credit').slice().sort((a, b) => String(b.updatedAt).localeCompare(a.updatedAt)).slice(0, 8);
   const need = alertsData().count, six = [...Array(6)].map((_, k) => addMonths(m, k - 5)), mt = six.map(x => monthTotals(T, x, I, Bl)), C = x => toCents(x);
   const where = byCategory(T, m, 'expense', Bl).slice(0, 6).map(c => ({ label: (cat(c.id) || {}).name || 'No category', v: C(c.total), c: 's2', id: c.id || '' }));
   const trend = chart({ kind: 'bars', label: 'Revenue, expenses and net profit, last 6 months', h: 200, labels: six.map(mon), ids: six.map(x => 'statements|month|' + x + '-01'), act: 'gorep', go: 'Open statements ›',
@@ -792,9 +798,9 @@ function viewHome() {
   </div>`;
 }
 function txRow(t) {
-  const c = cat(t.categoryId), out = t.kind === 'expense' || t.kind === 'ownerDraw' || t.kind === 'assetBuy';
+  const c = cat(t.categoryId), out = t.kind === 'expense' || t.kind === 'ownerDraw' || t.kind === 'assetBuy' || t.kind === 'refund';
   const rc = t.status === 'pending' || t.status === 'rejected' ? pill(t.status) : t.kind !== 'expense' ? '' : t.fileId ? '<span class="pill p-lime">Receipt</span>' : S.outbox.some(o => o.type === 'file' && o.id === t.id) ? '<span class="pill p-lav">Uploading</span>' : '<span class="pill p-coral">No receipt</span>';
-  return `<li style="${t.deletedAt || t.status === 'rejected' ? 'opacity:.45' : t.status === 'pending' ? 'opacity:.7' : ''}"><button class="item" ${t.invoiceId ? `data-act="doc" data-id="${t.invoiceId}"` : t.billId ? `data-act="bill" data-id="${t.billId}"` : t.assetId ? `data-act="asset" data-id="${t.assetId}"` : /^owner/.test(t.kind) ? `data-act="owner" data-id="${t.id}"` : t.kind === 'expense' ? `data-edit="${t.id}"` : ''}>${av(t.createdBy)}<span class="grow"><b>${esc(t.shop || (c && c.name) || t.kind)}</b><br><span class="muted" style="font-size:13px">${esc(t.date)} · ${esc(c ? c.name : 'No category')}${t.deletedAt ? ' · deleted' : ''}${pending(t.id) ? ' · not synced' : ''}</span></span>
+  return `<li style="${t.deletedAt || t.status === 'rejected' ? 'opacity:.45' : t.status === 'pending' ? 'opacity:.7' : ''}"><button class="item" ${t.invoiceId || t.creditId ? `data-act="doc" data-id="${t.creditId || t.invoiceId}"` : t.billId ? `data-act="bill" data-id="${t.billId}"` : t.assetId ? `data-act="asset" data-id="${t.assetId}"` : /^owner/.test(t.kind) ? `data-act="owner" data-id="${t.id}"` : t.kind === 'expense' ? `data-edit="${t.id}"` : ''}>${av(t.createdBy)}<span class="grow"><b>${esc(t.shop || (c && c.name) || t.kind)}</b><br><span class="muted" style="font-size:13px">${esc(t.date)} · ${esc(c ? c.name : 'No category')}${t.deletedAt ? ' · deleted' : ''}${pending(t.id) ? ' · not synced' : ''}</span></span>
     <span style="text-align:right"><b class="${out ? '' : 'pos'}">${out ? '-' : '+'}${money(t.amount)}</b><br>${rc}</span></button></li>`;
 }
 
@@ -925,15 +931,22 @@ async function softDelete(table, id, what) {
 
 /* ================= sales ================= */
 const ST = { draft: ['p-grey', 'Draft'], sent: ['p-lav', 'Sent'], partPaid: ['p-amber', 'Part paid'], paid: ['p-lime', 'Paid'], overdue: ['p-coral', 'Overdue'], void: ['p-grey', 'Void'],
-  accepted: ['p-lime', 'Accepted'], declined: ['p-coral', 'Declined'], converted: ['p-lime', 'Invoiced'], pending: ['p-lav', 'Waiting for OK'], rejected: ['p-coral', 'Rejected'] };
+  accepted: ['p-lime', 'Accepted'], credit: ['p-lav', 'Credit left'], used: ['p-grey', 'Used'], partBilled: ['p-amber', 'Part billed'], declined: ['p-coral', 'Declined'], converted: ['p-lime', 'Invoiced'], pending: ['p-lav', 'Waiting for OK'], rejected: ['p-coral', 'Rejected'] };
 const customer = id => S.rows.Customers.get(id) || { name: 'No customer' };
 const linesOf = id => alive('InvoiceLines').filter(l => l.invoiceId === id);
-const paysOf = id => alive('Transactions').filter(t => t.invoiceId === id && t.kind === 'income');
+const paysOf = id => { const d = S.rows.Invoices.get(id) || { id }; return alive('Transactions').filter(t => usedBy(d, t)); };
 // display state of an invoice: worked out from its lines and payments, as the server does
-function inv(i) { const s = docState(i, linesOf(i.id), paysOf(i.id)); s.shown = isOverdue(s.docStatus, i.dueDate, todayMY()) ? 'overdue' : s.docStatus; return s; }
+function inv(i) { const s = docState(i, linesOf(i.id), paysOf(i.id));
+  s.shown = i.docType === 'credit' ? ({ sent: 'credit', partPaid: 'credit', paid: 'used' })[s.docStatus] || s.docStatus : isOverdue(s.docStatus, i.dueDate, todayMY()) ? 'overdue' : s.docStatus; return s; }
+const DOCNAME = { credit: 'Credit note', debit: 'Debit note' }, docName = d => DOCNAME[d.docType] || 'Invoice';
+const billable = i => i.docType !== 'credit';   // invoices and debit notes are owed; credit notes are owed back
 const pill = st => `<span class="pill ${(ST[st] || ST.draft)[0]}">${(ST[st] || [, st])[1]}</span>`;
 const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
 const invoices = () => alive('Invoices');
+const owedDocs = () => invoices().filter(billable);
+// projects / tags: free text on invoices, bills, expenses and work logs; the list offers the ones used before
+const projects = () => [...new Set(['Invoices', 'Bills', 'Transactions', 'WorkLogs'].flatMap(t => alive(t).map(r => String(r.project || '').trim())).filter(Boolean))].sort();
+const projField = v => `<label for="f-proj">Project or tag (optional)</label><input id="f-proj" name="project" list="projlist" maxlength="60" value="${esc(v || '')}" placeholder="e.g. Wedding Aina, Branch 2"><datalist id="projlist">${projects().map(p => `<option value="${esc(p)}">`).join('')}</datalist>`;
 const docNo = d => d.number || (pending(d.id) ? 'Numbered at sync' : 'No number');
 const salesCat = () => (alive('Categories').find(c => c.kind === 'income' && /^sales$/i.test(c.name)) || alive('Categories').find(c => c.kind === 'income') || {}).id || '';
 
@@ -943,23 +956,23 @@ function viewSales() {
   return head + ({ invoices: salesInvoices, quotes: salesQuotes, customers: salesCustomers, items: salesItems })[tab]();
 }
 function salesInvoices() {
-  const I = invoices().map(i => Object.assign({}, i, { s: inv(i) })), open = I.filter(i => ['sent', 'partPaid', 'overdue'].includes(i.s.shown));
+  const I = invoices().map(i => Object.assign({}, i, { s: inv(i) })), open = I.filter(i => billable(i) && ['sent', 'partPaid', 'overdue'].includes(i.s.shown));
   const owed = fromCents(open.reduce((a, i) => a + toCents(i.s.balance), 0)), late = open.filter(i => i.s.shown === 'overdue');
   const months = [...Array(6)].map((_, k) => addMonths(monthOf(todayMY()), k - 5));
   const got = months.map(m => fromCents(alive('Transactions').filter(t => t.kind === 'income' && t.invoiceId && live(t) && monthOf(t.date) === m).reduce((a, t) => a + toCents(t.amount), 0)));
-  const billed = months.map(m => I.filter(i => live(i) && issued(i) && monthOf(i.issueDate) === m).reduce((a, i) => a + toCents(i.s.total), 0)), f = S.salesFilter || 'all';
+  const billed = months.map(m => I.filter(i => live(i) && issued(i) && monthOf(i.issueDate) === m).reduce((a, i) => a + sgn(i) * toCents(i.s.total), 0)), f = S.salesFilter || 'all';
   const trend = chart({ kind: 'bars', label: 'Invoiced and collected, last 6 months', h: 170, labels: months.map(mon), ids: months.map(m => 'sales|month|' + m + '-01'), act: 'gorep', go: 'Open sales report ›',
     bars: [{ c: 's1', v: billed }, { c: 's2', v: got.map(toCents) }], tip: i => `${new Date(months[i] + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}\nInvoiced ${fmt(fromCents(billed[i]))}\nCollected ${fmt(got[i])}` });
-  const list = I.filter(i => f === 'all' || i.s.shown === f).sort((a, b) => String(b.issueDate).localeCompare(a.issueDate) || String(b.number).localeCompare(a.number));
-  const chips = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['partPaid', 'Part paid'], ['overdue', 'Overdue'], ['paid', 'Paid']];
+  const list = I.filter(i => f === 'all' || (f === 'credit' ? i.docType === 'credit' : i.s.shown === f)).sort((a, b) => String(b.issueDate).localeCompare(a.issueDate) || String(b.number).localeCompare(a.number));
+  const chips = [['all', 'All'], ['draft', 'Draft'], ['sent', 'Sent'], ['partPaid', 'Part paid'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['credit', 'Credit notes']];
   return `<div class="bento">
   <section class="card"><h2>Outstanding</h2><div class="big">${money(owed)}</div><p class="muted" style="font-size:13px;margin:6px 0 12px">${open.length} unpaid · <span class="${late.length ? 'neg' : ''}">${late.length} overdue (${fmt(late.reduce((a, i) => a + i.s.balance, 0))})</span></p>
     <button class="btn primary" data-act="newinv">New invoice</button></section>
   <section class="card"><h2>Invoiced vs collected</h2>${legend([['Invoiced', 's1'], ['Collected', 's2']])}${trend}
     <p class="muted" style="font-size:12px;margin:4px 0 0">This month: ${fmt(fromCents(billed[5]))} invoiced · ${fmt(got[5])} collected</p></section>
   <section class="card span2"><div class="chips" role="group" aria-label="Filter by status" style="margin-bottom:8px">${chips.map(([k, l]) => `<button class="btn ${f === k ? 'primary' : ''}" aria-pressed="${f === k}" data-act="sfilter" data-id="${k}">${l}</button>`).join('')}</div>
-    ${list.length ? `<ul class="list">${list.map(i => `<li><button class="item" data-act="doc" data-id="${i.id}">${av(i.createdBy)}<span class="grow"><b>${esc(docNo(i))}</b> · ${esc(customer(i.customerId).name)}<br><span class="muted" style="font-size:13px">Issued ${esc(i.issueDate)} · due ${esc(i.dueDate || '—')}</span></span>
-      <span style="text-align:right"><b>${money(i.s.shown === 'paid' || i.s.shown === 'draft' || i.s.shown === 'void' ? i.s.total : i.s.balance)}</b><br>${pill(i.s.shown)}</span></button></li>`).join('')}</ul>` : '<p class="empty">No invoices here yet.</p>'}</section></div>`;
+    ${list.length ? `<ul class="list">${list.map(i => `<li><button class="item" data-act="doc" data-id="${i.id}">${av(i.createdBy)}<span class="grow"><b>${esc(docNo(i))}</b> · ${esc(customer(i.customerId).name)}<br><span class="muted" style="font-size:13px">${i.docType ? esc(docName(i)) + ' · ' : ''}Issued ${esc(i.issueDate)}${i.docType === 'credit' ? '' : ' · due ' + esc(i.dueDate || '—')}</span></span>
+      <span style="text-align:right"><b>${i.docType === 'credit' ? '-' : ''}${money(['paid', 'draft', 'void', 'used'].includes(i.s.shown) ? i.s.total : i.s.balance)}</b><br>${pill(i.s.shown)}</span></button></li>`).join('')}</ul>` : '<p class="empty">No invoices here yet.</p>'}</section></div>`;
 }
 function salesQuotes() {
   const Q = alive('Quotes').sort((a, b) => String(b.issueDate).localeCompare(a.issueDate));
@@ -968,7 +981,7 @@ function salesQuotes() {
 }
 function salesCustomers() {
   const C = alive('Customers').sort((a, b) => a.name.localeCompare(b.name));
-  const owes = id => fromCents(invoices().filter(i => i.customerId === id).reduce((a, i) => { const s = inv(i); return a + (['sent', 'partPaid'].includes(s.docStatus) ? toCents(s.balance) : 0); }, 0));
+  const owes = id => fromCents(owedDocs().filter(i => i.customerId === id).reduce((a, i) => { const s = inv(i); return a + (['sent', 'partPaid'].includes(s.docStatus) ? toCents(s.balance) : 0); }, 0));
   return `<div class="card"><div class="row spread"><h2>Customers</h2><button class="btn primary" data-act="cust">+ Add</button></div>
   ${C.length ? `<ul class="list">${C.map(c => `<li><button class="item" data-act="cust" data-id="${c.id}"><span class="grow"><b>${esc(c.name)}</b><br><span class="muted" style="font-size:13px">${esc(c.phone || 'No phone')} · ${esc(c.terms || 0)} days</span></span><span>${owes(c.id) ? money(owes(c.id)) : ''}</span></button></li>`).join('')}</ul>` : '<p class="empty">No customers yet.</p>'}</div>`;
 }
@@ -979,17 +992,22 @@ function salesItems() {
 }
 
 /* --- invoice / quotation form --- */
-function docForm(table, id, from) {
+// pre: a new credit or debit note for an invoice { docType, refId }, with the invoice's lines copied into a credit note
+function docForm(table, id, pre) {
   const C = alive('Customers').sort((a, b) => a.name.localeCompare(b.name));
   if (!C.length) { toast('Add a customer first'); return custForm(); }
-  const q = table === 'Quotes', today = todayMY(), terms = +(S.settings.defaultTerms || 14);
-  const d = id ? S.rows[table].get(id) : { customerId: C[0].id, issueDate: today, dueDate: addDays(today, +C[0].terms || terms), validUntil: addDays(today, 30), discount: 0, docStatus: 'draft' };
-  const L = id ? linesOf(id) : [{}];
+  const q = table === 'Quotes', today = todayMY(), terms = +(S.settings.defaultTerms || 14), ref = pre && S.rows.Invoices.get(pre.refId);
+  const d = id ? S.rows[table].get(id) : Object.assign({ customerId: C[0].id, issueDate: today, dueDate: addDays(today, +C[0].terms || terms), validUntil: addDays(today, 30), discount: 0, docStatus: 'draft' }, ref ? { customerId: ref.customerId, docType: pre.docType, refId: ref.id, project: ref.project || '', dueDate: pre.docType === 'credit' ? '' : addDays(today, +customer(ref.customerId).terms || terms) } : {});
+  const L = id ? linesOf(id) : ref && pre.docType === 'credit' ? linesOf(ref.id).map(l => ({ description: l.description, qty: l.qty, unitPrice: l.unitPrice, itemId: l.itemId })) : [{}];
+  const cn = d.docType === 'credit', kind = q ? 'quotation' : (DOCNAME[d.docType] || 'invoice').toLowerCase();
   const items = alive('Items').filter(x => x.active !== 'false');
-  openDlg(`<form id="docform"><h3 id="dlgtitle">${id ? 'Edit ' : 'New '}${q ? 'quotation' : 'invoice'}${d.number ? ' ' + esc(d.number) : ''}</h3>
-    <label for="d-cust">Customer</label><select id="d-cust" name="customerId" required>${opt(C, d.customerId)}</select>
+  openDlg(`<form id="docform"><h3 id="dlgtitle">${id ? 'Edit ' : 'New '}${kind}${d.number ? ' ' + esc(d.number) : ''}</h3>
+    ${d.refId ? `<p class="muted" style="margin:0">For invoice ${esc(docNo(S.rows.Invoices.get(d.refId) || {}))}${cn ? ' · lower the lines to what you are taking back' : ' · type the extra charge'}</p>` : ''}
+    <label for="d-cust">Customer</label><select id="d-cust" name="customerId" required ${d.refId ? 'disabled' : ''}>${opt(C, d.customerId)}</select>${d.refId ? `<input type="hidden" name="customerId" value="${esc(d.customerId)}">` : ''}
     <div class="row" style="gap:8px"><span class="grow"><label for="d-iss">Issue date</label><input id="d-iss" type="date" name="issueDate" required value="${esc(d.issueDate)}"></span>
-      <span class="grow"><label for="d-due">${q ? 'Valid until' : 'Due date'}</label><input id="d-due" type="date" name="${q ? 'validUntil' : 'dueDate'}" required value="${esc(q ? d.validUntil : d.dueDate)}"></span></div>
+      ${cn ? '' : `<span class="grow"><label for="d-due">${q ? 'Valid until' : 'Due date'}</label><input id="d-due" type="date" name="${q ? 'validUntil' : 'dueDate'}" required value="${esc(q ? d.validUntil : d.dueDate)}"></span>`}</div>
+    <input type="hidden" name="docType" value="${esc(d.docType || '')}"><input type="hidden" name="refId" value="${esc(d.refId || '')}"><input type="hidden" name="quoteId" value="${esc(d.quoteId || '')}">
+    ${projField(d.project)}
     <datalist id="itemlist">${items.map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
     <label>Lines</label><div id="lines">${L.map(lineRow).join('')}</div>
     <button type="button" class="btn" data-act="addline" style="margin-top:8px">+ Add line</button>
@@ -1014,14 +1032,16 @@ function docTotal() {
 }
 async function saveDoc(form, status) {
   const d = Object.fromEntries(new FormData(form)), table = d.table, q = table === 'Quotes';
+  const itemByName = n => (alive('Items').find(x => x.name.toLowerCase() === n.toLowerCase()) || {}).id || '';
   const rows = [...form.querySelectorAll('.line')].map(r => ({ id: r.querySelector('[name=lid]').value, description: r.querySelector('[name=desc]').value.trim(), qty: num(r.querySelector('[name=qty]').value), unitPrice: fromCents(toCents(num(r.querySelector('[name=price]').value))) })).filter(l => l.description);
   if (!rows.length) return toast('Add at least one line');
   if (rows.some(l => !(l.qty > 0))) return toast('Quantity must be above 0');
   const base = d.id ? S.rows[table].get(d.id) : {};
-  const doc = Object.assign({}, base, { customerId: d.customerId, issueDate: d.issueDate, discount: fromCents(toCents(num(d.discount))) }, q ? { validUntil: d.validUntil, docStatus: base.docStatus || 'sent' } : { dueDate: d.dueDate, docStatus: base.docStatus && base.docStatus !== 'draft' ? base.docStatus : status });
+  const doc = Object.assign({}, base, { customerId: d.customerId, issueDate: d.issueDate, discount: fromCents(toCents(num(d.discount))), project: (d.project || '').trim() }, q ? { validUntil: d.validUntil, docStatus: base.docStatus || 'sent' }
+    : { dueDate: d.docType === 'credit' ? '' : d.dueDate, docStatus: base.docStatus && base.docStatus !== 'draft' ? base.docStatus : status, docType: base.docType || d.docType || '', refId: base.refId || d.refId || '', quoteId: base.quoteId || d.quoteId || '' });
   const r = await save(table, doc, true);
   const keep = new Set();
-  for (const l of rows) { const old = l.id ? S.rows.InvoiceLines.get(l.id) : {}; const n = await save('InvoiceLines', Object.assign({}, old, { invoiceId: r.id, description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: lineAmount(l.qty, l.unitPrice) }), true); keep.add(n.id); }
+  for (const l of rows) { const old = l.id ? S.rows.InvoiceLines.get(l.id) : {}; const n = await save('InvoiceLines', Object.assign({}, old, { invoiceId: r.id, itemId: itemByName(l.description) || old.itemId || '', description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: lineAmount(l.qty, l.unitPrice) }), true); keep.add(n.id); }
   for (const l of linesOf(r.id)) if (!keep.has(l.id)) await save('InvoiceLines', Object.assign({}, l, { deletedAt: new Date().toISOString() }), true);
   // shown totals also kept on the row for the Sheet; the server works them out again
   const s = docState(r, linesOf(r.id), q ? [] : paysOf(r.id));
@@ -1031,26 +1051,35 @@ async function saveDoc(form, status) {
 
 /* --- detail --- */
 function docView(id) {
+  S.docOpen = id;
   const q = S.rows.Quotes.has(id), d = (q ? S.rows.Quotes : S.rows.Invoices).get(id); if (!d) return;
   const c = customer(d.customerId), L = linesOf(id), s = q ? docState(d, L, []) : inv(d), P = q ? [] : paysOf(id);
-  const st = q ? d.docStatus || 'draft' : s.shown, owner = !S.me || S.me.role === 'owner';
-  openDlg(`<div class="row spread"><h3 id="dlgtitle" style="margin:0">${q ? 'Quotation' : 'Invoice'} ${esc(docNo(d))}</h3>${pill(st)}</div>
-    <p class="muted" style="margin:6px 0 12px">${esc(c.name)} · issued ${esc(d.issueDate)} · ${q ? 'valid until ' + esc(d.validUntil || '—') : 'due ' + esc(d.dueDate || '—')}</p>
+  const st = q ? d.docStatus || 'draft' : s.shown, owner = !S.me || S.me.role === 'owner', cn = d.docType === 'credit', live2 = st !== 'draft' && st !== 'void';
+  const ref = d.refId && S.rows.Invoices.get(d.refId), notes = q ? [] : invoices().filter(x => x.refId === id), parts = q ? invoices().filter(x => x.quoteId === id && x.docStatus !== 'void') : [];
+  const billedQ = parts.reduce((a, x) => a + toCents(x.total), 0), leftQ = toCents(s.total) - billedQ;
+  const payLine = t => `<p class="row spread" style="margin:4px 0"><span>${t.kind === 'credit' ? (cn ? 'Used on ' + esc(docNo(S.rows.Invoices.get(t.invoiceId) || {})) : 'Credit note ' + esc(docNo(S.rows.Invoices.get(t.creditId) || {}))) : t.kind === 'refund' ? 'Refunded ' + esc(t.date) : 'Paid ' + esc(t.date)} · ${esc((acc(t.accountId) || {}).name || '')}${t.receiptNo ? ' · ' + esc(t.receiptNo) : ''}</span>
+    <span class="row" style="gap:4px">-${fmt(t.amount)}${t.kind === 'income' ? `<button class="btn" style="min-height:36px;padding:4px 10px" data-act="receipt" data-id="${t.id}">Receipt</button>` : ''}<button class="iconbtn" aria-label="Delete ${fmt(t.amount)}" data-act="delpay" data-id="${t.id}">✕</button></span></p>`;
+  openDlg(`<div class="row spread"><h3 id="dlgtitle" style="margin:0">${q ? 'Quotation' : docName(d)} ${esc(docNo(d))}</h3>${pill(st)}</div>
+    <p class="muted" style="margin:6px 0 12px">${esc(c.name)} · issued ${esc(d.issueDate)}${q ? ' · valid until ' + esc(d.validUntil || '—') : cn ? '' : ' · due ' + esc(d.dueDate || '—')}${ref ? ` · for <button class="btn" style="min-height:32px;padding:2px 10px" data-act="doc" data-id="${ref.id}">${esc(docNo(ref))}</button>` : ''}${d.project ? ' · ' + esc(d.project) : ''}</p>
     <ul class="list">${L.map(l => `<li><span class="grow">${esc(l.description)}<br><span class="muted" style="font-size:13px">${esc(l.qty)} × ${fmt(l.unitPrice)}</span></span><b>${fmt(l.amount)}</b></li>`).join('')}</ul>
     <div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px">
       ${+d.discount ? `<p class="row spread" style="margin:4px 0"><span>Discount</span><span>-${fmt(d.discount)}</span></p>` : ''}
       <p class="row spread" style="margin:4px 0;font-size:18px"><b>Total</b><b>${fmt(s.total)}</b></p>
-      ${q ? '' : `${P.map(t => `<p class="row spread" style="margin:4px 0"><span>Paid ${esc(t.date)} · ${esc((acc(t.accountId) || {}).name || '')}</span><span class="row" style="gap:4px">-${fmt(t.amount)}<button class="iconbtn" aria-label="Delete payment of ${fmt(t.amount)}" data-act="delpay" data-id="${t.id}">✕</button></span></p>`).join('')}
-      <p class="row spread" style="margin:4px 0;font-size:18px"><b>Balance due</b><b class="${s.shown === 'overdue' ? 'neg' : ''}">${fmt(s.balance)}</b></p>`}</div>
+      ${q ? (parts.length ? `${parts.map(x => `<p class="row spread" style="margin:4px 0"><button class="btn" style="min-height:32px;padding:2px 10px" data-act="doc" data-id="${x.id}">${esc(docNo(x))}</button><span>${fmt(x.total)}</span></p>`).join('')}<p class="row spread" style="margin:4px 0"><b>Left to bill</b><b>${fmt(fromCents(leftQ))}</b></p>` : '')
+        : `${P.map(payLine).join('')}<p class="row spread" style="margin:4px 0;font-size:18px"><b>${cn ? 'Credit left' : 'Balance due'}</b><b class="${s.shown === 'overdue' ? 'neg' : ''}">${fmt(s.balance)}</b></p>
+        ${notes.map(x => `<p class="row spread" style="margin:4px 0"><button class="btn" style="min-height:32px;padding:2px 10px" data-act="doc" data-id="${x.id}">${esc(docName(x))} ${esc(docNo(x))}</button><span>${x.docType === 'credit' ? '-' : '+'}${fmt(x.total)}</span></p>`).join('')}`}</div>
     <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:14px">
-      ${!q && s.balance > 0 && st !== 'draft' && st !== 'void' ? `<button class="btn primary" data-act="pay" data-id="${id}">Record payment</button>` : ''}
-      ${!q && st === 'draft' ? `<button class="btn primary" data-act="issue" data-id="${id}">Issue invoice</button>` : ''}
-      ${q && st !== 'converted' ? `<button class="btn primary" data-act="convert" data-id="${id}">Make invoice</button>` : ''}
+      ${!q && !cn && s.balance > 0 && live2 ? `<button class="btn primary" data-act="pay" data-id="${id}">Record payment</button>` : ''}
+      ${cn && s.balance > 0 && live2 ? `<button class="btn primary" data-act="usecredit" data-id="${id}">Use on an invoice</button><button class="btn" data-act="refund" data-id="${id}">Refund</button>` : ''}
+      ${!q && st === 'draft' ? `<button class="btn primary" data-act="issue" data-id="${id}">Issue ${esc(docName(d).toLowerCase())}</button>` : ''}
+      ${q && st !== 'converted' && !parts.length ? `<button class="btn primary" data-act="convert" data-id="${id}">Make invoice</button>` : ''}
+      ${q && st !== 'converted' && leftQ > 0 ? `<button class="btn" data-act="partbill" data-id="${id}">${parts.length ? 'Bill another part' : 'Bill a deposit'}</button>${parts.length ? `<button class="btn primary" data-act="billrest" data-id="${id}">Bill the rest</button>` : ''}` : ''}
+      ${!q && !cn && live2 ? `<button class="btn" data-act="newcn" data-id="${id}">Credit note</button><button class="btn" data-act="newdn" data-id="${id}">Debit note</button><button class="btn" data-act="dorder" data-id="${id}">Delivery order</button>` : ''}
       ${q && d.convertedInvoiceId ? `<button class="btn" data-act="doc" data-id="${d.convertedInvoiceId}">Open invoice</button>` : ''}
       <button class="btn" data-act="pdf" data-id="${id}">PDF</button>
       ${st !== 'draft' && st !== 'void' ? `<button class="btn" data-act="wa" data-id="${id}">WhatsApp</button>` : ''}
-      ${!q && s.balance > 0 && ['sent', 'partPaid', 'overdue'].includes(st) ? `<button class="btn" data-act="remind" data-id="${id}">Remind</button>` : ''}
-      ${!q && owner && s.balance > 0 && ['sent', 'partPaid', 'overdue'].includes(st) ? `<button class="btn" data-act="doubt" data-id="${id}">${String(d.doubtful) === 'true' ? 'Not doubtful' : 'Mark doubtful'}</button>` : ''}
+      ${!q && !cn && s.balance > 0 && ['sent', 'partPaid', 'overdue'].includes(st) ? `<button class="btn" data-act="remind" data-id="${id}">Remind</button>` : ''}
+      ${!q && !cn && owner && s.balance > 0 && ['sent', 'partPaid', 'overdue'].includes(st) ? `<button class="btn" data-act="doubt" data-id="${id}">${String(d.doubtful) === 'true' ? 'Not doubtful' : 'Mark doubtful'}</button>` : ''}
       ${st !== 'void' && st !== 'converted' ? `<button class="btn" data-act="editdoc" data-id="${id}">Edit</button>` : ''}
       ${!q && owner && st !== 'draft' && st !== 'void' && !P.length ? `<button class="btn danger" data-act="voiddoc" data-id="${id}">Void</button>` : ''}
       <span class="grow"></span><button class="btn" data-act="close">Close</button></div>`);
@@ -1069,7 +1098,7 @@ function payForm(id) {
     <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save payment</button></div></form>`);
 }
 function pickInvoice() {
-  const open = invoices().map(i => Object.assign({}, i, { s: inv(i) })).filter(i => ['sent', 'partPaid', 'overdue'].includes(i.s.shown));
+  const open = owedDocs().map(i => Object.assign({}, i, { s: inv(i) })).filter(i => ['sent', 'partPaid', 'overdue'].includes(i.s.shown));
   openDlg(`<h3 id="dlgtitle">Receive payment for…</h3>${open.length ? `<ul class="list">${open.map(i => `<li><button class="item" data-act="pay" data-id="${i.id}"><span class="grow"><b>${esc(docNo(i))}</b> · ${esc(customer(i.customerId).name)}</span>${money(i.s.balance)}</button></li>`).join('')}</ul>` : '<p class="empty">No unpaid invoices.</p>'}<button class="btn" style="width:100%;margin-top:14px" data-act="close">Cancel</button>`);
 }
 async function savePay(form) {
@@ -1083,7 +1112,7 @@ async function savePay(form) {
 /* --- quotation → invoice --- */
 async function convertQuote(id) {
   const qd = S.rows.Quotes.get(id), c = customer(qd.customerId), today = todayMY();
-  const r = await save('Invoices', { customerId: qd.customerId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: qd.discount, docStatus: 'sent' }, true);
+  const r = await save('Invoices', { customerId: qd.customerId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: qd.discount, docStatus: 'sent', quoteId: id }, true);
   for (const l of linesOf(id)) await save('InvoiceLines', { invoiceId: r.id, itemId: l.itemId, description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: l.amount }, true);
   const s = docState(r, linesOf(r.id), []);
   await save('Invoices', Object.assign({}, S.rows.Invoices.get(r.id), { subtotal: s.subtotal, total: s.total }), true);
@@ -1091,21 +1120,87 @@ async function convertQuote(id) {
   toast('Invoice made'); docView(r.id);
 }
 
+// deposit / progress billing: bill part of a quotation now, the rest later; each part is its own invoice linked by quoteId
+async function partBill(id, rest) {
+  const qd = S.rows.Quotes.get(id), total = toCents(docState(qd, linesOf(id), []).total), c = customer(qd.customerId), today = todayMY();
+  const billed = invoices().filter(x => x.quoteId === id && x.docStatus !== 'void').reduce((a, x) => a + toCents(x.total), 0), left = total - billed;
+  let amt = left, pct = '';
+  if (!rest) {
+    const a = prompt(`How much to bill now? Type an amount (e.g. 500) or a % of ${fmt(fromCents(total))} (e.g. 30%). Left to bill: ${fmt(fromCents(left))}`); if (a == null) return;
+    pct = /%\s*$/.test(a) ? num(a.replace('%', '')) : ''; amt = pct ? Math.round(total * pct / 100) : toCents(num(a));
+    if (!(amt > 0) || amt > left) return toast('Type an amount above 0 and up to ' + fmt(fromCents(left)));
+  }
+  const desc = rest ? 'Balance for quotation ' + docNo(qd) : (billed ? 'Progress payment' : 'Deposit') + (pct ? ' ' + pct + '%' : '') + ' for quotation ' + docNo(qd);
+  const r = await save('Invoices', { customerId: qd.customerId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: 0, docStatus: 'sent', quoteId: id, subtotal: fromCents(amt), total: fromCents(amt) }, true);
+  await save('InvoiceLines', { invoiceId: r.id, description: desc, qty: 1, unitPrice: fromCents(amt), amount: fromCents(amt) }, true);
+  await save('Quotes', Object.assign({}, qd, { docStatus: billed + amt >= total ? 'converted' : 'partBilled', convertedInvoiceId: r.id }));
+  toast('Invoice made'); docView(r.id);
+}
+// use a credit note against one of the customer's unpaid invoices: no money moves
+function useCreditForm(id) {
+  const cn = S.rows.Invoices.get(id), left = inv(cn).balance, open = owedDocs().filter(i => i.customerId === cn.customerId).map(i => Object.assign({}, i, { s: inv(i) })).filter(i => i.s.balance > 0 && issued(i));
+  if (!open.length) return toast('This customer has no unpaid invoice. Use Refund instead.');
+  openDlg(`<form id="creditform"><h3 id="dlgtitle">Use ${esc(docNo(cn))}</h3><p class="muted">Credit left ${fmt(left)}</p>
+    <label for="cr-inv">Against invoice</label><select id="cr-inv" name="invoiceId">${open.map(i => `<option value="${i.id}">${esc(docNo(i))} · owes ${fmt(i.s.balance)}</option>`).join('')}</select>
+    <label for="cr-amt">Amount (RM)</label><input id="cr-amt" class="amount" name="amount" inputmode="decimal" required value="${fromCents(Math.min(toCents(left), toCents(open[0].s.balance)))}">
+    <label for="cr-date">Date</label><input id="cr-date" type="date" name="date" required value="${todayMY()}"><input type="hidden" name="creditId" value="${id}">
+    <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="doc" data-id="${id}">Cancel</button><button class="btn primary">Use credit</button></div></form>`);
+}
+async function saveCredit(form) {
+  const d = Object.fromEntries(new FormData(form)), cn = S.rows.Invoices.get(d.creditId), i = S.rows.Invoices.get(d.invoiceId), a = toCents(num(d.amount));
+  if (!(a > 0) || a > toCents(inv(cn).balance) || a > toCents(inv(i).balance)) return toast('Amount must be above 0 and not more than the credit left or the invoice balance');
+  await save('Transactions', { kind: 'credit', date: d.date, amount: fromCents(a), invoiceId: i.id, creditId: cn.id, partyId: cn.customerId, shop: customer(cn.customerId).name, note: 'Credit note ' + docNo(cn) + ' used on ' + docNo(i) });
+  toast('Credit used'); docView(cn.id);
+}
+// pay a credit note back to the customer: money out of an account
+function refundForm(id) {
+  const cn = S.rows.Invoices.get(id), A = accounts(); if (!A.length) return toast('Add an account first');
+  openDlg(`<form id="refundform"><h3 id="dlgtitle">Refund ${esc(customer(cn.customerId).name)}</h3><p class="muted">${esc(docNo(cn))} · credit left ${fmt(inv(cn).balance)}</p>
+    <label for="rf-amt">Amount (RM)</label><input id="rf-amt" class="amount" name="amount" inputmode="decimal" required value="${inv(cn).balance}">
+    <label for="rf-date">Date paid</label><input id="rf-date" type="date" name="date" required value="${todayMY()}">
+    <label for="rf-acc">From account</label><select id="rf-acc" name="accountId">${opt(A.filter(isCash).length ? A.filter(isCash) : A)}</select>
+    <label for="rf-note">Note</label><input id="rf-note" name="note" placeholder="e.g. DuitNow ref"><input type="hidden" name="creditId" value="${id}">
+    <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="doc" data-id="${id}">Cancel</button><button class="btn primary">Save refund</button></div></form>`);
+}
+async function saveRefund(form) {
+  const d = Object.fromEntries(new FormData(form)), cn = S.rows.Invoices.get(d.creditId), a = toCents(num(d.amount));
+  if (!(a > 0) || a > toCents(inv(cn).balance)) return toast('Amount must be above 0 and not more than the credit left');
+  await save('Transactions', { kind: 'refund', date: d.date, amount: fromCents(a), accountId: d.accountId, creditId: cn.id, partyId: cn.customerId, shop: customer(cn.customerId).name, note: d.note.trim() || 'Refund ' + docNo(cn) });
+  toast('Refund saved'); docView(cn.id);
+}
+// official receipt for a payment: numbered by the server (RCP-0001), PDF in Drive, can go by WhatsApp
+async function makeReceipt(txId) {
+  const t = S.rows.Transactions.get(txId), back = t.invoiceId || '';
+  busy('Making the receipt…');
+  try {
+    if (pending(txId)) { await sync(); if (pending(txId)) throw new Error('Could not sync yet — try again when online'); }
+    const token = await freshToken(); if (!token) throw new Error('Sign in again first');
+    const r = await api({ action: 'receipt', token, device: device(), id: txId, share: true }); await putRow('Transactions', r.row);
+    const c = customer(t.partyId), phone = String(c.phone || '').replace(/\D/g, '').replace(/^0/, '60');
+    const msg = `Hi ${c.name}, thank you for your payment of ${fmt(t.amount)}. Receipt ${r.receiptNo}:\n${r.url}\n\n${S.settings.businessName || ''}`;
+    S.waMsg = msg;
+    openDlg(`<h3 id="dlgtitle">Receipt ${esc(r.receiptNo)} ready</h3><p class="muted">Saved in Drive › Business › Issued receipts.</p>
+      <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap"><a class="btn primary" style="text-decoration:none;display:inline-flex;align-items:center" href="${esc(r.url)}" target="_blank" rel="noopener">Open PDF</a>
+      ${phone ? `<a class="btn" style="text-decoration:none;display:inline-flex;align-items:center" href="https://wa.me/${phone}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a>` : ''}<button class="btn" data-act="copywa">Copy message</button>
+      <span class="grow"></span>${back ? `<button class="btn" data-act="doc" data-id="${back}">Back</button>` : '<button class="btn" data-act="close">Close</button>'}</div>`);
+  } catch (e) { back ? failDlg(back, e) : (dlg.close(), toast(e.message)); }
+}
+
 /* --- PDF and WhatsApp (need internet) --- */
-async function docPdf(id, share) {
+async function docPdf(id, share, kind) {
   if (pending(id) || linesOf(id).some(l => pending(l.id))) { await sync(); if (pending(id)) throw new Error('Could not sync yet — try again when online'); }
   const token = await freshToken(); if (!token) throw new Error('Sign in again first');
-  return api({ action: 'pdf', token, device: device(), id, share: !!share });
+  return api({ action: 'pdf', token, device: device(), id, share: !!share, kind: kind || '' });
 }
 // Phones block a new tab that is not opened straight from a tap, so the app makes the PDF first,
 // then shows a real link for the person to tap. Errors stay on screen.
 function busy(msg) { openDlg(`<h3 id="dlgtitle">${esc(msg)}</h3><p class="muted">This needs internet and takes a few seconds.</p>`); }
 function failDlg(id, e) { openDlg(`<h3 id="dlgtitle">Could not do that</h3><p class="neg" role="alert">${esc(e.message || e)}</p><div class="row" style="gap:8px;margin-top:14px"><span class="grow"></span><button class="btn" data-act="doc" data-id="${id}">Back</button></div>`); }
-async function openPdf(id) {
-  busy('Making the PDF…');
+async function openPdf(id, kind) {
+  busy(kind === 'do' ? 'Making the delivery order…' : 'Making the PDF…');
   try {
-    const r = await docPdf(id);
-    openDlg(`<h3 id="dlgtitle">PDF ready</h3><p class="muted">Saved in Drive › Business › Invoices.</p>
+    const r = await docPdf(id, false, kind);
+    openDlg(`<h3 id="dlgtitle">${kind === 'do' ? 'Delivery order' : 'PDF'} ready</h3><p class="muted">Saved in Drive › Business › ${kind === 'do' ? 'Delivery orders' : 'Invoices'}.</p>
       <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap"><a class="btn primary" style="text-decoration:none;display:inline-flex;align-items:center" href="${esc(r.url)}" target="_blank" rel="noopener">Open PDF</a><span class="grow"></span><button class="btn" data-act="doc" data-id="${id}">Back</button></div>`);
   } catch (e) { failDlg(id, e); }
 }
@@ -1117,7 +1212,8 @@ async function sendWa(id) {
   try {
     const r = await docPdf(id, true), biz = S.settings.businessName || '';
     const msg = q ? `Hi ${c.name}, here is our quotation ${d.number} for ${fmt(s.total)}, valid until ${d.validUntil}.\n${r.url}\n\nThank you,\n${biz}`
-      : `Hi ${c.name}, here is invoice ${d.number} for ${fmt(s.balance)}, due ${d.dueDate}.\n${r.url}${S.settings.bankDetails ? '\n\nPayment details:\n' + S.settings.bankDetails : ''}\n\nThank you,\n${biz}`;
+      : d.docType === 'credit' ? `Hi ${c.name}, here is credit note ${d.number} for ${fmt(s.total)}${d.refId ? ' (invoice ' + docNo(S.rows.Invoices.get(d.refId) || {}) + ')' : ''}.\n${r.url}\n\nThank you,\n${biz}`
+      : `Hi ${c.name}, here is ${d.docType === 'debit' ? 'debit note' : 'invoice'} ${d.number} for ${fmt(s.balance)}, due ${d.dueDate}.\n${r.url}${S.settings.bankDetails ? '\n\nPayment details:\n' + S.settings.bankDetails : ''}\n\nThank you,\n${biz}`;
     S.waMsg = msg;
     openDlg(`<h3 id="dlgtitle">Send to ${esc(c.name)}</h3><p class="muted">+${esc(phone)}</p><pre style="white-space:pre-wrap;font:inherit;background:var(--card2);padding:12px;border-radius:14px">${esc(msg)}</pre>
       <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap"><a class="btn primary" style="text-decoration:none;display:inline-flex;align-items:center" href="https://wa.me/${phone}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Open WhatsApp</a>
@@ -1169,13 +1265,16 @@ function profileForm() {
   openDlg(`<form id="profform"><h3 id="dlgtitle">Business profile</h3>${ro ? '<p class="muted">Only the owner can change these.</p>' : '<p class="muted">Shown on invoices and quotations. Needs internet to save.</p>'}
     <label>Logo on invoices, quotations and statements</label><div class="row" style="gap:10px;flex-wrap:wrap">${v.logoThumb ? `<img src="${esc(v.logoThumb)}" alt="Current logo" style="max-height:56px;max-width:140px;background:#fff;border-radius:8px;padding:4px">` : '<span class="muted">No logo yet</span>'}
       ${ro ? '' : `<label class="btn" style="margin:0;color:var(--text)">${v.logoThumb ? 'Change' : 'Add logo'}<input type="file" name="logofile" accept="image/png,image/jpeg" class="hide"></label>${v.logoThumb ? '<button type="button" class="btn danger" data-act="dellogo">Remove</button>' : ''}`}</div>
+    <label>DuitNow QR on unpaid invoices <span style="font-weight:600">(screenshot it from your bank app)</span></label><div class="row" style="gap:10px;flex-wrap:wrap">${v.qrThumb ? `<img src="${esc(v.qrThumb)}" alt="Current DuitNow QR" style="width:64px;height:64px;background:#fff;border-radius:8px;padding:4px">` : '<span class="muted">No QR yet</span>'}
+      ${ro ? '' : `<label class="btn" style="margin:0;color:var(--text)">${v.qrThumb ? 'Change' : 'Add QR'}<input type="file" name="qrfile" accept="image/png,image/jpeg" class="hide"></label>${v.qrThumb ? '<button type="button" class="btn danger" data-act="delqr">Remove</button>' : ''}`}</div>
     ${PROFILE.map(field).join('')}
     <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="close">${ro ? 'Close' : 'Cancel'}</button>${ro ? '' : '<button class="btn primary">Save</button>'}</div></form>`);
 }
 // logo: up to 600px for the PDF (PNG keeps a see-through background; a big one becomes JPG on white) and a 96px copy for the app
-async function setLogo(file) {
+async function setLogo(file, kind) {
   const token = await freshToken(); if (!token) return toast('Sign in again first');
-  let body = { action: 'logo', token, device: device() };
+  const qr = kind === 'qr', what = qr ? 'DuitNow QR' : 'Logo';
+  let body = { action: 'logo', token, device: device(), kind: qr ? 'qr' : '' };
   if (file) {
     const img = await createImageBitmap(file).catch(() => null); if (!img) return toast('Could not read that picture');
     const draw = (max, bg) => { const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas'), g = c.getContext('2d'); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k)); if (bg) { g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); } g.drawImage(img, 0, 0, c.width, c.height); return c; };
@@ -1183,8 +1282,8 @@ async function setLogo(file) {
     if (url.length > 1200000) { mime = 'image/jpeg'; url = draw(600, true).toDataURL(mime, 0.9); }
     body = Object.assign(body, { mime, data: url.split(',')[1], thumb: draw(96).toDataURL('image/png') });
   }
-  toast(file ? 'Saving logo…' : 'Removing logo…');
-  try { const r = await api(body); S.settings = r.settings; await meta('settings', S.settings); toast(file ? 'Logo saved. New PDFs will show it.' : 'Logo removed'); dlg.close(); render(); profileForm(); }
+  toast(file ? 'Saving ' + what + '…' : 'Removing ' + what + '…');
+  try { const r = await api(body); S.settings = r.settings; await meta('settings', S.settings); toast(file ? what + ' saved. New PDFs will show it.' : what + ' removed'); dlg.close(); render(); profileForm(); }
   catch (e) { toast(e.message); }
 }
 async function saveProfile(form) {
@@ -1202,7 +1301,10 @@ const ACT = {
   voiddoc: async id => { if (!confirm('Void this invoice? It stays in the list with its number, at RM 0 owed.')) return; await save('Invoices', Object.assign({}, S.rows.Invoices.get(id), { docStatus: 'void' })); docView(id); },
   deldoc: (_, b) => { const f = b.closest('form').elements; softDelete(f.table.value, f.id.value, f.table.value === 'Quotes' ? 'quotation' : 'draft invoice'); },
   pay: id => payForm(id), receive: () => pickInvoice(),
-  delpay: async id => { const t = S.rows.Transactions.get(id); if (!confirm('Delete this payment of ' + fmt(t.amount) + '?')) return; await save('Transactions', Object.assign({}, t, { deletedAt: new Date().toISOString() })); docView(t.invoiceId); },
+  delpay: async id => { const t = S.rows.Transactions.get(id), back = $('#dlgtitle') && S.docOpen; if (!confirm('Delete this ' + (t.kind === 'income' ? 'payment' : t.kind) + ' of ' + fmt(t.amount) + '?')) return; await save('Transactions', Object.assign({}, t, { deletedAt: new Date().toISOString() })); docView(back || t.invoiceId || t.creditId); },
+  newcn: id => docForm('Invoices', null, { docType: 'credit', refId: id }), newdn: id => docForm('Invoices', null, { docType: 'debit', refId: id }),
+  usecredit: id => useCreditForm(id), refund: id => refundForm(id), receipt: id => makeReceipt(id), dorder: id => openPdf(id, 'do'),
+  partbill: id => partBill(id), billrest: id => partBill(id, true),
   convert: id => convertQuote(id), pdf: id => openPdf(id), wa: id => sendWa(id),
   copywa: () => navigator.clipboard.writeText(S.waMsg || '').then(() => toast('Copied'), () => toast('Could not copy')),
   cust: id => custForm(id), item: id => itemForm(id), profile: () => profileForm(),
@@ -1388,7 +1490,7 @@ Object.assign(ACT, {
   rec: id => recForm(id), delrec: (_, b) => softDelete('Recurring', b.closest('form').elements.id.value, 'recurring item'),
   supp: id => partyForm('Suppliers', id), delsupp: (_, b) => softDelete('Suppliers', b.closest('form').elements.id.value, 'supplier'),
   budyear: () => budgetYearForm(),
-  dellogo: () => confirm('Remove the logo from new PDFs?') && setLogo(null),
+  dellogo: () => confirm('Remove the logo from new PDFs?') && setLogo(null), delqr: () => confirm('Remove the DuitNow QR from new invoices?') && setLogo(null, 'qr'),
   bizmenu: () => bizMenu(), usebiz: id => id === curBiz().id ? dlg.close() : switchBiz(id), addbiz: () => bizForm(), delbiz: () => delBiz(),
   setmonth: id => { S.month = id; render(); }, expcat: id => { S.expCat = id === '*' || S.expCat === id ? null : id; render(); },
   gocat: id => { S.month = monthOf(todayMY()); S.expTab = 'expenses'; S.expCat = id; location.hash = 'expenses'; render(); },
@@ -1584,7 +1686,7 @@ function repAging() {
 }
 function repSales() {
   const { p } = repPeriod(), I = invoices().filter(i => live(i) && issued(i) && i.issueDate >= p.from && i.issueDate <= p.to), byC = {}, byI = {};
-  I.forEach(i => { const n = customer(i.customerId).name; byC[n] = (byC[n] || 0) + toCents(inv(i).total); linesOf(i.id).forEach(l => { const k = (S.rows.Items.get(l.itemId) || {}).name || l.description || 'Other'; byI[k] = byI[k] || [0, 0]; byI[k][0] += Number(l.qty) || 0; byI[k][1] += toCents(l.amount); }); });
+  I.forEach(i => { const n = customer(i.customerId).name, g = sgn(i); byC[n] = (byC[n] || 0) + g * toCents(inv(i).total); linesOf(i.id).forEach(l => { const k = (S.rows.Items.get(l.itemId) || {}).name || l.description || 'Other'; byI[k] = byI[k] || [0, 0]; byI[k][0] += g * (Number(l.qty) || 0); byI[k][1] += g * toCents(l.amount); }); });
   const top = (o, f) => Object.entries(o).map(([k, v]) => ({ label: k, v: f(v) })).sort((a, b) => b.v - a.v).slice(0, 8), tc = top(byC, v => v), ti = top(byI, v => v[1]).map(x => Object.assign(x, { c: 's2' }));
   return `<div class="bento">${tc.length ? `<section class="card"><h2>Top customers · ${esc(p.label)}</h2>${hbars(tc)}</section><section class="card"><h2>Top items · ${esc(p.label)}</h2>${hbars(ti)}</section>` : ''}${simpleTable('salesc', 'Sales by customer · ' + p.label, ['Customer', 'Invoiced'], Object.entries(byC).sort((a, b) => b[1] - a[1]))}
     ${simpleTable('salesi', 'Sales by item · ' + p.label + ' (before invoice discounts)', ['Item', 'Qty', 'Amount'], Object.entries(byI).sort((a, b) => b[1][1] - a[1][1]).map(([k, v]) => [k, String(v[0]), v[1]]))}</div>`;
@@ -1919,6 +2021,7 @@ function resign() { S.session.exp = 0; localStorage.removeItem(srvKey()); if (gi
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // tap outside closes
 document.addEventListener('change', async e => {
   if (e.target.name === 'logofile' && e.target.files[0]) return setLogo(e.target.files[0]);
+  if (e.target.name === 'qrfile' && e.target.files[0]) return setLogo(e.target.files[0], 'qr');
   if (e.target.matches('[data-bankacc]')) { S.bank = Object.assign({}, S.bank, { acc: e.target.value }); return render(); }
   if (e.target.name === 'bankcsv' && e.target.files[0]) { const acc = $('#bk-acc').value; try { S.bank = { acc, lines: parseBankCsv(await e.target.files[0].text()) }; } catch (x) { S.bank = { acc, err: x.message }; } return render(); }
   if (!['cam', 'file'].includes(e.target.name) || !e.target.files[0]) return;
@@ -1940,6 +2043,8 @@ document.addEventListener('submit', async e => {
   if (which === 'payform') return savePay(f);
   if (which === 'profform') return saveProfile(f);
   if (which === 'bizform') return saveBiz(f);
+  if (which === 'creditform') return saveCredit(f);
+  if (which === 'refundform') return saveRefund(f);
   if (which === 'billform') return saveBill(f);
   if (which === 'bpayform') return saveBillPay(f);
   if (which === 'budform') return saveBudget(f);

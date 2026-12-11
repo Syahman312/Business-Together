@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
@@ -95,6 +95,16 @@ const plm = A.profitLoss(D, '2026-01-01', '2026-03-31', 'mfrs'), rows = A.leaseR
 assert.strictEqual(plm.opex.Rent - pl.opex.Rent, -200000, 'MFRS: lease payments leave rent');
 assert.strictEqual(plm.finance - pl.finance, rows[0].interest + rows[1].interest, 'MFRS: lease interest is a finance cost');
 assert.ok(plm.impair > pl.impair, 'MFRS adds expected credit loss on overdue invoices');
+// credit note on i1 (RM 300), RM 100 of it used on i2, RM 50 refunded; a debit note adds RM 40
+{ const D2 = Object.assign({}, D, { invoices: D.invoices.concat([{ id: 'cn1', docType: 'credit', refId: 'i1', issueDate: '2026-03-05', total: 300, docStatus: 'sent' }, { id: 'dn1', docType: 'debit', issueDate: '2026-03-06', dueDate: '2026-03-20', total: 40, docStatus: 'sent' }]),
+    txs: D.txs.concat([{ kind: 'credit', amount: 100, invoiceId: 'i2', creditId: 'cn1', date: '2026-03-07' }, { kind: 'refund', amount: 50, accountId: 'bank', creditId: 'cn1', date: '2026-03-08' }]) });
+  for (const fw of ['mpers', 'mfrs']) for (const d of ['2026-03-05', '2026-03-07', '2026-03-31']) assert.strictEqual(A.position(D2, d, fw).diff, 0, 'balances with credit and debit notes ' + fw + d);
+  assert.strictEqual(A.profitLoss(D2, '2026-01-01', '2026-03-31', 'mpers').revenue, pl.revenue - 30000 + 4000, 'credit note takes away, debit note adds');
+  const ar = A.owedAt(D2, '2026-03-31').ar, bal = id => (ar.find(x => x.doc.id === id) || {}).bal || 0;
+  assert.deepStrictEqual([bal('cn1'), bal('i2'), bal('dn1')], [-15000, 70000, 4000], 'credit left is owed back; used credit pays i2');
+  const cf = A.cashFlow(D2, '2026-01-01', '2026-03-31', 'mpers'); assert.strictEqual(cf.check, 0); assert.strictEqual(cf.customers, A.cashFlow(D, '2026-01-01', '2026-03-31', 'mpers').customers - 5000, 'refund is money back to customers');
+  assert.strictEqual(A.monthTotals(D2.txs, '2026-03', D2.invoices).revenue, 800 - 300 + 40);
+}
 const ps = A.partnerSplit(D, '2026-01-01', '2026-03-31', 'mpers'), pq = A.position(D, '2026-03-31', 'mpers');
 assert.strictEqual(ps.reduce((s, p) => s + p.closing, 0), pq.equity, 'partner capital adds up to equity');
 assert.deepStrictEqual([ps[0].drawings, ps[1].capitalIn], [70000, 200000]);
