@@ -129,6 +129,8 @@ assert.strictEqual(A.pcbMtd({ y1: 800000, k1: 88000, month: 1 }), 51420, 'PCB RM
 assert.strictEqual(A.pcbMtd({ y1: 800000, k1: 88000, month: 12, ytd: { y: 8800000, k: 968000, x: 11 * 51420 } }), 51380, 'December trues up the year');
 assert.strictEqual(A.pcbMtd({ y1: 500000, k1: 55000, month: 1, cat: 2, children: 2 }), 7000, 'spouse not working + 2 children');
 assert.strictEqual(A.pcbMtd({ y1: 320000, k1: 35200, month: 6 }), 0, 'low pay: no PCB');
+assert.deepStrictEqual([A.pcbMtd({ y1: 800000, k1: 88000, month: 1, zakat: 10000 }), A.pcbMtd({ y1: 800000, k1: 88000, month: 1, zakat: 60000 }), A.pcbMtd({ y1: 800000, k1: 88000, month: 2, ytd: { y: 800000, k: 88000, x: 41420, z: 10000 }, zakat: 10000 })],
+  [41420, 0, 41420], 'zakat comes off PCB this month; earlier zakat counts as Z');
 const ps = A.partnerSplit(D, '2026-01-01', '2026-03-31', 'mpers'), pq = A.position(D, '2026-03-31', 'mpers');
 assert.strictEqual(ps.reduce((s, p) => s + p.closing, 0), pq.equity, 'partner capital adds up to equity');
 assert.deepStrictEqual([ps[0].drawings, ps[1].capitalIn], [70000, 200000]);
