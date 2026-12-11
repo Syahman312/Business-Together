@@ -227,6 +227,13 @@ const splitYear = amount => { const c = toCents(amount), base = Math.floor(c / 1
 const budgetTone = pct => pct >= 100 ? 'coral' : pct >= 85 ? 'amber' : 'lime';
 const daysLeft = (month, today) => { const [y, m] = month.split('-').map(Number), dim = new Date(Date.UTC(y, m, 0)).getUTCDate(); return monthOf(today) === month ? dim - +today.slice(8, 10) + 1 : month > monthOf(today) ? dim : 0; };
 const isOverdue = (st, dueDate, today) => (st === 'sent' || st === 'partPaid' || st === 'open') && !!dueDate && dueDate < today;
+// the category used last time for this shop (expenses) or supplier (bills); '' when there is none
+function guessCat(txs, bills, shop, supplierId) {
+  const k = String(shop || '').trim().toLowerCase(), newest = (a, b) => String(b.date || b.billDate).localeCompare(a.date || a.billDate) || String(b.updatedAt).localeCompare(a.updatedAt);
+  const hit = supplierId ? (bills || []).filter(b => !b.deletedAt && b.supplierId === supplierId && b.categoryId).sort(newest)[0]
+    : k ? txs.filter(t => !t.deletedAt && t.kind === 'expense' && t.categoryId && String(t.shop || '').trim().toLowerCase() === k).sort(newest)[0] : null;
+  return hit ? hit.categoryId : '';
+}
 function byCategory(txs, month, kind, bills) {
   const m = {}, add = (c, v) => { m[c || ''] = (m[c || ''] || 0) + toCents(v); };
   txs.filter(t => live(t) && t.kind === kind && !t.billId && monthOf(t.date) === month).forEach(t => add(t.categoryId, t.amount));
@@ -334,6 +341,14 @@ function equityAt(D, d, fw) {
   const capital = D.accounts.filter(live).reduce((s, a) => s + toCents(a.openingBalance), 0) + D.assets.filter(a => live(a) && !a.accountId && a.purchaseDate && a.purchaseDate <= d).reduce((s, a) => s + toCents(a.cost), 0) + sum('ownerCapital');
   const drawings = sum('ownerDraw'), retained = profitLoss(D, BEGIN, d, fw).profit;
   return { capital, drawings, retained, equity: capital - drawings + retained };
+}
+// income and costs per project / tag in a period (accrual, like the P&L)
+function projectTotals(D, from, to) {
+  const o = {}, inP = d => d >= from && d <= to, add = (p, k, c) => { p = String(p || '').trim(); if (!p) return; o[p] = o[p] || { income: 0, costs: 0 }; o[p][k] += c; };
+  D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).forEach(i => add(i.project, 'income', sgn(i) * toCents(i.total)));
+  D.txs.filter(t => live(t) && inP(t.date)).forEach(t => { if (t.kind === 'income' && !t.invoiceId) add(t.project, 'income', toCents(t.amount)); if (t.kind === 'expense' && !t.billId) add(t.project, 'costs', toCents(t.amount)); });
+  D.bills.filter(b => live(b) && b.docStatus !== 'void' && inP(b.billDate)).forEach(b => add(b.project, 'costs', toCents(b.total)));
+  return Object.entries(o).map(([name, v]) => ({ name, income: v.income, costs: v.costs, profit: v.income - v.costs })).sort((a, b) => b.income - a.income || a.name.localeCompare(b.name));
 }
 // direct-method cash flow; cash = every account that is not a loan or a card
 function cashFlow(D, from, to, fw) {
@@ -870,6 +885,7 @@ function expenseForm(id, snap, pre) {
     <label for="f-cat">Category</label><select id="f-cat" name="categoryId">${opt(C, t.categoryId, 'Choose…')}</select>
     <label for="f-acc">Paid from</label><select id="f-acc" name="accountId" required>${opt(A, t.accountId)}</select>
     <label for="f-note">Note</label><input id="f-note" name="note" value="${esc(t.note || '')}">
+    ${projField(t.project)}
     <label>Receipt</label>
     ${t.fileUrl ? `<p><a href="${esc(t.fileUrl)}" target="_blank" rel="noopener">View saved receipt ↗</a></p>` : ''}
     <div class="row" style="gap:8px"><label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">📷 Camera<input type="file" accept="image/*" capture="environment" name="cam" class="hide"></label>
@@ -899,7 +915,7 @@ async function saveExpense(form) {
   if (!(amount > 0)) return toast('Enter an amount above 0');
   const base = d.id ? S.rows.Transactions.get(d.id) : { kind: 'expense' };
   const note = base.billId ? d.note.trim() : await budgetCheck(d.categoryId, monthOf(d.date), amount, d.id, d.note.trim()); if (note === null) return;
-  const r = await save('Transactions', Object.assign({}, base, { date: d.date, amount: fromCents(toCents(amount)), shop: d.shop.trim(), categoryId: d.categoryId, accountId: d.accountId, note }));
+  const r = await save('Transactions', Object.assign({}, base, { date: d.date, amount: fromCents(toCents(amount)), shop: d.shop.trim(), categoryId: d.categoryId, accountId: d.accountId, note, project: (d.project || '').trim() }));
   if (pendingFile) await queue({ type: 'file', table: 'Transactions', id: r.id, mime: pendingFile.mime, data: pendingFile.data });
   dlg.close(); toast(r.status === 'pending' ? 'Saved · waiting for OK' : 'Saved'); render(); sync();
 }
@@ -1353,6 +1369,7 @@ function billForm(id) {
     <label for="b-cat">Category</label><select id="b-cat" name="categoryId" required>${opt(expCats(), b.categoryId, 'Choose…')}</select>
     <label for="b-no">Supplier's bill no.</label><input id="b-no" name="number" value="${esc(b.number || '')}">
     <label for="b-note">Note</label><input id="b-note" name="note" value="${esc(b.note || '')}">
+    ${projField(b.project)}
     <label>Bill copy</label>${b.fileUrl ? `<p><a href="${esc(b.fileUrl)}" target="_blank" rel="noopener">View saved bill ↗</a></p>` : ''}
     <div class="row" style="gap:8px"><label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">📷 Camera<input type="file" accept="image/*" capture="environment" name="cam" class="hide"></label>
       <label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">Upload<input type="file" accept="image/*,application/pdf" name="file" class="hide"></label></div><div id="preview"></div>
@@ -1364,7 +1381,7 @@ async function saveBill(form) {
   if (!(total > 0)) return toast('Enter an amount above 0');
   const base = d.id ? S.rows.Bills.get(d.id) : { docStatus: 'open' };
   const note = await budgetCheck(d.categoryId, monthOf(d.billDate), total, d.id, d.note.trim()); if (note === null) return;
-  const r = await save('Bills', Object.assign({}, base, { supplierId: d.supplierId, total: fromCents(toCents(total)), billDate: d.billDate, dueDate: d.dueDate, categoryId: d.categoryId, number: d.number.trim(), note }));
+  const r = await save('Bills', Object.assign({}, base, { supplierId: d.supplierId, total: fromCents(toCents(total)), billDate: d.billDate, dueDate: d.dueDate, categoryId: d.categoryId, number: d.number.trim(), note, project: (d.project || '').trim() }));
   if (pendingFile) await queue({ type: 'file', table: 'Bills', id: r.id, mime: pendingFile.mime, data: pendingFile.data });
   dlg.close(); toast(r.status === 'pending' ? 'Saved · waiting for OK' : 'Saved'); billView(r.id);
 }
@@ -1571,7 +1588,7 @@ function viewLog() {
 const repData = () => ({ cats: Object.fromEntries(all('Categories').map(c => [c.id, c])), eclRates: S.settings.eclRates, accounts: all('Accounts'), txs: all('Transactions'), bills: all('Bills'),
   invoices: all('Invoices').map(i => Object.assign({}, i, { total: inv(i).total })), assets: all('FixedAssets'), leases: all('Leases'), members: S.members });
 const acct = c => { const s = fmt(fromCents(Math.abs(c))).replace('RM ', ''); return c < 0 ? '(' + s + ')' : c ? s : '–'; };
-const RTABS = [['statements', 'Statements'], ['monthly', 'Monthly P&L'], ['budget', 'Budget vs actual'], ['aging', 'Who owes'], ['sales', 'Sales'], ['assets', 'Fixed assets'], ['leases', 'Leases'], ['tax', 'Tax'], ['forecast', 'Cash forecast']];
+const RTABS = [['statements', 'Statements'], ['monthly', 'Monthly P&L'], ['budget', 'Budget vs actual'], ['aging', 'Who owes'], ['sales', 'Sales'], ['projects', 'Projects'], ['assets', 'Fixed assets'], ['leases', 'Leases'], ['tax', 'Tax'], ['forecast', 'Cash forecast']];
 function repPeriod() { const k = S.repKind || 'year', p = periodOf(k, S.repRef || todayMY(), S.settings.fyEnd); return { k, p, q: prevPeriod(p, k, S.settings.fyEnd) }; }
 // a statement: rows of [label, current, previous, style]; style b = bold total, h = heading, i = indented
 function stmt(key, title, head, rows) {
@@ -1585,10 +1602,10 @@ function viewReports() {
   S.csv = {};
   const tab = S.repTab || 'statements', { k, p } = repPeriod(), fw = S.repFw || S.settings.framework || 'mpers';
   const tabs = `<div class="chips noprint" role="tablist" style="margin-bottom:12px">${RTABS.filter(([t]) => t !== 'leases' || fw === 'mfrs').map(([t, l]) => `<button class="btn ${tab === t ? 'primary' : ''}" role="tab" aria-selected="${tab === t}" data-act="rtab" data-id="${t}">${l}</button>`).join('')}</div>`;
-  const per = ['statements', 'monthly', 'budget', 'sales', 'tax'].includes(tab) ? `<div class="row noprint" style="flex-wrap:wrap;gap:8px;margin-bottom:12px"><div class="chips" role="group" aria-label="Period length">${[['month', 'Month'], ['quarter', 'Quarter'], ['year', 'Year']].map(([x, l]) => `<button class="btn ${k === x ? 'primary' : ''}" aria-pressed="${k === x}" data-act="rkind" data-id="${x}">${l}</button>`).join('')}</div>
+  const per = ['statements', 'monthly', 'budget', 'sales', 'projects', 'tax'].includes(tab) ? `<div class="row noprint" style="flex-wrap:wrap;gap:8px;margin-bottom:12px"><div class="chips" role="group" aria-label="Period length">${[['month', 'Month'], ['quarter', 'Quarter'], ['year', 'Year']].map(([x, l]) => `<button class="btn ${k === x ? 'primary' : ''}" aria-pressed="${k === x}" data-act="rkind" data-id="${x}">${l}</button>`).join('')}</div>
     <span class="row" style="gap:6px"><button class="iconbtn" aria-label="Previous period" data-act="rstep" data-id="-1">‹</button><b>${esc(p.label)}</b><button class="iconbtn" aria-label="Next period" data-act="rstep" data-id="1">›</button></span>
     ${tab === 'statements' ? `<div class="chips" role="group" aria-label="Reporting standard">${['mpers', 'mfrs'].map(x => `<button class="btn ${fw === x ? 'primary' : ''}" aria-pressed="${fw === x}" data-act="rfw" data-id="${x}">${x.toUpperCase()}</button>`).join('')}</div><button class="btn" data-act="print">Save as PDF</button>` : ''}</div>` : '';
-  return tabs + per + ({ statements: repStatements, monthly: repMonthly, budget: repBudget, aging: repAging, sales: repSales, assets: repAssets, leases: repLeases, tax: repTax, forecast: repForecast })[tab](fw);
+  return tabs + per + ({ statements: repStatements, monthly: repMonthly, budget: repBudget, aging: repAging, sales: repSales, projects: repProjects, assets: repAssets, leases: repLeases, tax: repTax, forecast: repForecast })[tab](fw);
 }
 function repStatements(fw) {
   const D = repData(), { p, q } = repPeriod(), H = [p.label, q.label], mf = fw === 'mfrs';
@@ -1690,6 +1707,12 @@ function repSales() {
   const top = (o, f) => Object.entries(o).map(([k, v]) => ({ label: k, v: f(v) })).sort((a, b) => b.v - a.v).slice(0, 8), tc = top(byC, v => v), ti = top(byI, v => v[1]).map(x => Object.assign(x, { c: 's2' }));
   return `<div class="bento">${tc.length ? `<section class="card"><h2>Top customers · ${esc(p.label)}</h2>${hbars(tc)}</section><section class="card"><h2>Top items · ${esc(p.label)}</h2>${hbars(ti)}</section>` : ''}${simpleTable('salesc', 'Sales by customer · ' + p.label, ['Customer', 'Invoiced'], Object.entries(byC).sort((a, b) => b[1] - a[1]))}
     ${simpleTable('salesi', 'Sales by item · ' + p.label + ' (before invoice discounts)', ['Item', 'Qty', 'Amount'], Object.entries(byI).sort((a, b) => b[1][1] - a[1][1]).map(([k, v]) => [k, String(v[0]), v[1]]))}</div>`;
+}
+function repProjects() {
+  const { p } = repPeriod(), R = projectTotals(repData(), p.from, p.to);
+  return `<div class="bento">${R.length ? `<section class="card span2"><h2>Profit by project · ${esc(p.label)}</h2>${legend([['Income', 's1'], ['Costs', 's2'], ['Profit', 'text', 1]])}${chart({ kind: 'bars', label: 'Income, costs and profit by project', h: 200, labels: R.slice(0, 8).map(r => r.name.length > 10 ? r.name.slice(0, 9) + '…' : r.name),
+    bars: [{ c: 's1', v: R.slice(0, 8).map(r => r.income) }, { c: 's2', v: R.slice(0, 8).map(r => r.costs) }], line: { v: R.slice(0, 8).map(r => r.profit) }, tip: i => `${R[i].name}\nIncome ${fmt(fromCents(R[i].income))}\nCosts ${fmt(fromCents(R[i].costs))}\nProfit ${fmt(fromCents(R[i].profit))}` })}</section>` : ''}
+    ${simpleTable('projects', 'Projects · ' + p.label, ['Project', 'Income', 'Costs', 'Profit'], R.map(r => [r.name, r.income, r.costs, r.profit]), '<p class="muted" style="font-size:12px">Type a project or tag on invoices, bills and expenses to see it here. Entries without one are left out.</p>')}</div>`;
 }
 function repAssets() {
   const today = todayMY(), L = alive('FixedAssets').sort((a, b) => String(b.purchaseDate).localeCompare(a.purchaseDate));
@@ -2019,7 +2042,16 @@ document.addEventListener('click', e => {
 });
 function resign() { S.session.exp = 0; localStorage.removeItem(srvKey()); if (gisReady()) google.accounts.id.prompt(n => { if (n.isNotDisplayed && n.isNotDisplayed() || n.isSkippedMoment && n.isSkippedMoment()) showSignin('Sign in again to keep syncing. Your data on this device is safe.'); }); }
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // tap outside closes
+function autoCat(sel, id) {
+  if (!sel || !id || (sel.value && !sel.dataset.auto)) return;
+  sel.value = id; sel.dataset.auto = '1'; const l = document.querySelector(`label[for="${sel.id}"]`); if (l && !l.querySelector('.pill')) l.insertAdjacentHTML('beforeend', ' <span class="pill p-lav">Same as last time</span>');
+}
+document.addEventListener('input', e => {
+  if (e.target.id === 'f-shop') autoCat($('#f-cat'), guessCat(txs(), [], e.target.value));
+  if (e.target.id === 'f-cat' || e.target.id === 'b-cat') delete e.target.dataset.auto;
+});
 document.addEventListener('change', async e => {
+  if (e.target.id === 'b-sup') autoCat($('#b-cat'), guessCat([], bills(), '', e.target.value));
   if (e.target.name === 'logofile' && e.target.files[0]) return setLogo(e.target.files[0]);
   if (e.target.name === 'qrfile' && e.target.files[0]) return setLogo(e.target.files[0], 'qr');
   if (e.target.matches('[data-bankacc]')) { S.bank = Object.assign({}, S.bank, { acc: e.target.value }); return render(); }

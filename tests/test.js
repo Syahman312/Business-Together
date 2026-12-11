@@ -5,11 +5,13 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt,guessCat,projectTotals})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
 assert.strictEqual(A.addMonths('2026-01', -1), '2025-12');
+{ const X = [{ kind: 'expense', shop: 'Tesco ', categoryId: 'old', date: '2026-01-01' }, { kind: 'expense', shop: 'tesco', categoryId: 'new', date: '2026-02-01' }, { kind: 'expense', shop: 'Tesco', categoryId: 'gone', date: '2026-03-01', deletedAt: 'x' }];
+  assert.deepStrictEqual([A.guessCat(X, [], 'TESCO'), A.guessCat(X, [], 'Giant'), A.guessCat([], [{ supplierId: 's1', categoryId: 'c1', billDate: '2026-01-01' }], '', 's1')], ['new', '', 'c1'], 'learn the category from the newest entry'); }
 assert.deepStrictEqual([A.niceMax(0), A.niceMax(730), A.niceMax(1800), A.niceMax(2100), A.niceMax(4100), A.niceMax(6000)], [0, 1000, 2000, 2500, 5000, 10000], 'chart scale');
 assert.deepStrictEqual([A.kfmt(0), A.kfmt(99900), A.kfmt(-1250000), A.kfmt(250000000)], ['0', '999', '-12.5k', '2.5M'], 'chart labels');
 const T = [
@@ -105,6 +107,9 @@ assert.ok(plm.impair > pl.impair, 'MFRS adds expected credit loss on overdue inv
   const cf = A.cashFlow(D2, '2026-01-01', '2026-03-31', 'mpers'); assert.strictEqual(cf.check, 0); assert.strictEqual(cf.customers, A.cashFlow(D, '2026-01-01', '2026-03-31', 'mpers').customers - 5000, 'refund is money back to customers');
   assert.strictEqual(A.monthTotals(D2.txs, '2026-03', D2.invoices).revenue, 800 - 300 + 40);
 }
+{ const DP = Object.assign({}, D, { invoices: [{ id: 'p1', issueDate: '2026-02-01', total: 900, docStatus: 'sent', project: 'Wedding' }, { id: 'p2', docType: 'credit', issueDate: '2026-02-02', total: 100, docStatus: 'sent', project: 'Wedding' }],
+    txs: [{ kind: 'expense', amount: 300, date: '2026-02-03', project: 'Wedding ' }, { kind: 'expense', amount: 50, date: '2026-02-03', project: 'Wedding', status: 'pending' }], bills: [{ id: 'bp', billDate: '2026-02-04', total: 200, project: 'Stall' }] });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(A.projectTotals(DP, '2026-01-01', '2026-12-31'))), [{ name: 'Wedding', income: 80000, costs: 30000, profit: 50000 }, { name: 'Stall', income: 0, costs: 20000, profit: -20000 }], 'project profit'); }
 const ps = A.partnerSplit(D, '2026-01-01', '2026-03-31', 'mpers'), pq = A.position(D, '2026-03-31', 'mpers');
 assert.strictEqual(ps.reduce((s, p) => s + p.closing, 0), pq.equity, 'partner capital adds up to equity');
 assert.deepStrictEqual([ps[0].drawings, ps[1].capitalIn], [70000, 200000]);
