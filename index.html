@@ -1124,7 +1124,22 @@ function docView(id) {
       ${!q && !cn && owner && s.balance > 0 && ['sent', 'partPaid', 'overdue'].includes(st) ? `<button class="btn" data-act="doubt" data-id="${id}">${String(d.doubtful) === 'true' ? 'Not doubtful' : 'Mark doubtful'}</button>` : ''}
       ${st !== 'void' && st !== 'converted' ? `<button class="btn" data-act="editdoc" data-id="${id}">Edit</button>` : ''}
       ${!q && owner && st !== 'draft' && st !== 'void' && !P.length ? `<button class="btn danger" data-act="voiddoc" data-id="${id}">Void</button>` : ''}
+      ${q || st === 'draft' || owner ? `<button class="btn danger" data-act="deldocv" data-id="${id}">Delete</button>` : ''}
       <span class="grow"></span><button class="btn" data-act="close">Close</button></div>`);
+}
+
+// delete an invoice, note or quotation with what hangs on it: its payments and credit uses go too, hours become unbilled again
+async function delDoc(id) {
+  const q = S.rows.Quotes.has(id), d = (q ? S.rows.Quotes : S.rows.Invoices).get(id), T = q ? 'Quotes' : 'Invoices', name = (q ? 'quotation' : docName(d).toLowerCase()) + ' ' + docNo(d);
+  if (!q && invoices().some(x => x.refId === id)) return toast('Delete its credit and debit notes first');
+  if (q && invoices().some(x => x.quoteId === id)) return toast('Delete the invoices made from this quotation first');
+  const P = q ? [] : alive('Transactions').filter(t => t.invoiceId === id || t.creditId === id), W = alive('WorkLogs').filter(w => w.invoiceId === id), gone = r => Object.assign({}, r, { deletedAt: new Date().toISOString() });
+  try { lockCheck(T, gone(d), d); P.forEach(t => lockCheck('Transactions', gone(t), t)); } catch (e) { return; }
+  if (!confirm(`Delete ${name}${P.length ? ` and its ${P.length} payment${P.length === 1 ? '' : 's'}` : ''}?` + (!q && d.docStatus !== 'draft' ? '\n\nIts number will be skipped. To keep it on record at RM 0, use Void instead.' : '') + '\n\nYou can restore it from the Activity log for 30 days.')) return;
+  for (const t of P) await save('Transactions', gone(t));
+  for (const w of W) await save('WorkLogs', Object.assign({}, w, { invoiceId: '' }));
+  const qd = !q && S.rows.Quotes.get(d.quoteId); if (qd && qd.docStatus === 'converted') await save('Quotes', Object.assign({}, qd, { docStatus: 'sent', convertedInvoiceId: '' }));
+  await save(T, gone(d)); dlg.close(); toast('Deleted');
 }
 
 /* --- payments --- */
@@ -1531,6 +1546,7 @@ const ACT = {
   editdoc: id => docForm(S.rows.Quotes.has(id) ? 'Quotes' : 'Invoices', id),
   issue: async id => { await save('Invoices', Object.assign({}, S.rows.Invoices.get(id), { docStatus: 'sent' })); docView(id); },
   voiddoc: async id => { if (!confirm('Void this invoice? It stays in the list with its number, at RM 0 owed.')) return; await save('Invoices', Object.assign({}, S.rows.Invoices.get(id), { docStatus: 'void' })); docView(id); },
+  deldocv: id => delDoc(id),
   deldoc: (_, b) => { const f = b.closest('form').elements; softDelete(f.table.value, f.id.value, f.table.value === 'Quotes' ? 'quotation' : 'draft invoice'); },
   pay: id => payForm(id), receive: () => pickInvoice(),
   delpay: async id => { const t = S.rows.Transactions.get(id), back = $('#dlgtitle') && S.docOpen; if (!confirm('Delete this ' + (t.kind === 'income' ? 'payment' : t.kind) + ' of ' + fmt(t.amount) + '?')) return; await save('Transactions', Object.assign({}, t, { deletedAt: new Date().toISOString() })); docView(back || t.invoiceId || t.creditId); },

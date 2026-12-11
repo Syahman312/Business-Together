@@ -65,6 +65,7 @@ When there is more than one business, a button by the title shows which one is o
 
 Paste the new `Code.gs`, run `setup()` once (it adds the new columns and the `WorkLogs`, `StockMoves`, `Employees` and `Payslips` tabs), then Deploy → New version.
 
+- **Delete an invoice:** open it → **Delete** (bottom row). Drafts and quotations: anyone who may delete them. Issued invoices: owner only; its payments go with it, and its number is skipped. Delete its credit or debit notes first. To keep an issued invoice on record at RM 0, use **Void** instead (only when it has no payments). Restore from the Activity log within 30 days.
 - **DuitNow QR:** Business profile → **Add DuitNow QR** (a screenshot of your bank's QR). It prints on unpaid invoices and debit notes.
 - **Credit note** (open an invoice → Credit note): lines are copied from the invoice; lower them to what you take back. Then **Use on an invoice** (no money moves) or **Refund** (money out). An unused credit note lowers what the customer owes. Numbers `CN-0001`.
 - **Debit note** (open an invoice → Debit note): an extra charge, owed like an invoice. Numbers `DN-0001`.
