@@ -102,6 +102,11 @@ input,select,textarea{width:100%;min-height:46px;border-radius:14px;border:1px s
 .menu button{width:100%;text-align:left;min-height:52px;border:0;background:var(--card2);border-radius:16px;margin-top:8px;padding:12px 16px;font-weight:700;display:flex;align-items:center;gap:12px}
 .menu button:disabled{opacity:.45}
 .thumb{max-width:100%;max-height:220px;border-radius:14px;display:block;margin-top:8px}
+.crop{position:relative;margin-top:8px;touch-action:none;user-select:none;-webkit-user-select:none;line-height:0}
+.crop img{width:100%;display:block;border-radius:10px}
+.crop .box{position:absolute;border:2px solid var(--lime,#C6F432);box-shadow:0 0 0 9999px rgba(0,0,0,.55);cursor:move}
+.crop .h{position:absolute;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;background:var(--lime,#C6F432);border:2px solid #0B0C0B}
+.crop-wrap{overflow:hidden;border-radius:10px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));background:var(--text);color:var(--bg);padding:10px 16px;border-radius:999px;font-weight:700;z-index:20;max-width:90vw}
 @media print{header,.tabbar,.noprint,.toast,dialog{display:none!important}body,html{background:#fff;color:#000}main{padding:0}.card{background:#fff;break-inside:avoid;padding:8px 0;margin:0 0 10px}.muted{color:#444}}
 /* charts */
@@ -929,7 +934,7 @@ function expenseForm(id, snap, pre) {
     <label for="f-note">Note</label><input id="f-note" name="note" value="${esc(t.note || '')}">
     ${projField(t.project)}
     <label>Receipt</label>
-    ${t.fileUrl ? `<p><a href="${esc(t.fileUrl)}" target="_blank" rel="noopener">View saved receipt ↗</a></p>` : ''}
+    ${t.fileUrl ? `<p class="row" style="gap:14px"><a href="${esc(t.fileUrl)}" target="_blank" rel="noopener">View saved receipt ↗</a>${t.fileId ? `<a href="https://drive.google.com/uc?export=download&id=${encodeURIComponent(t.fileId)}" target="_blank" rel="noopener">Download ⬇</a>` : ''}</p>` : ''}
     <div class="row" style="gap:8px"><label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">📷 Camera<input type="file" accept="image/*" capture="environment" name="cam" class="hide"></label>
       <label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">Upload<input type="file" accept="image/*,application/pdf" name="file" class="hide"></label></div>
     <div id="preview"></div>
@@ -948,6 +953,52 @@ async function compress(file) {
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   const url = c.toDataURL('image/jpeg', 0.8);
   return { mime: 'image/jpeg', data: url.split(',')[1], url };
+}
+/* --- receipt photo: crop, turn, save to the phone --- */
+function showPreview() {
+  const f = pendingFile, el = $('#preview'); if (!el || !f) return;
+  el.innerHTML = f.url ? `<img class="thumb" src="${f.url}" alt="Receipt preview"><div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap"><button type="button" class="btn" data-act="crop">✂️ Crop</button><button type="button" class="btn" data-act="turn">↻ Turn</button><button type="button" class="btn" data-act="saveimg">⬇ Save to phone</button></div>` : '<p>PDF attached ✓</p>';
+}
+// the crop box is kept in fractions of the picture (0–1), so it does not care how big the picture is drawn
+function cropStart() {
+  const f = pendingFile; if (!f || !f.url) return; S.crop = { x: 0.05, y: 0.05, w: 0.9, h: 0.9 };
+  $('#preview').innerHTML = `<div class="crop-wrap"><div class="crop" id="cropper"><img src="${f.url}" alt="Drag the corners to crop" draggable="false"><div class="box" data-h="move"></div>${['nw', 'ne', 'sw', 'se'].map(k => `<span class="h" data-h="${k}" aria-hidden="true"></span>`).join('')}</div></div>
+    <p class="muted" style="font-size:13px;margin:6px 0">Drag the corners, or drag the box to move it.</p><div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="btn primary" data-act="cropok">Use this crop</button><button type="button" class="btn" data-act="cropno">Cancel</button></div>`;
+  cropDraw(); const el = $('#cropper'); let drag = null;
+  el.addEventListener('pointerdown', e => { const h = e.target.dataset.h; if (!h) return; e.preventDefault(); el.setPointerCapture(e.pointerId); drag = { h, x: e.clientX, y: e.clientY, c: Object.assign({}, S.crop) }; });
+  el.addEventListener('pointermove', e => { if (drag) { const r = el.getBoundingClientRect(); S.crop = cropMove(drag.c, drag.h, (e.clientX - drag.x) / r.width, (e.clientY - drag.y) / r.height); cropDraw(); } });
+  ['pointerup', 'pointercancel'].forEach(t => el.addEventListener(t, () => { drag = null; }));
+}
+function cropDraw() {
+  const c = S.crop, el = $('#cropper'); if (!el) return; const P = v => (v * 100).toFixed(2) + '%';
+  Object.assign(el.querySelector('.box').style, { left: P(c.x), top: P(c.y), width: P(c.w), height: P(c.h) });
+  const H = { nw: [c.x, c.y], ne: [c.x + c.w, c.y], sw: [c.x, c.y + c.h], se: [c.x + c.w, c.y + c.h] };
+  el.querySelectorAll('.h').forEach(h => { const [x, y] = H[h.dataset.h]; h.style.left = P(x); h.style.top = P(y); });
+}
+// new crop box after a drag of (dx, dy) on handle h; stays inside the picture and at least 8% wide and tall
+function cropMove(c, h, dx, dy) {
+  const min = 0.08, cl = (v, a, b) => Math.min(Math.max(v, a), b);
+  if (h === 'move') return { x: cl(c.x + dx, 0, 1 - c.w), y: cl(c.y + dy, 0, 1 - c.h), w: c.w, h: c.h };
+  let x1 = c.x, y1 = c.y, x2 = c.x + c.w, y2 = c.y + c.h;
+  if (h.includes('w')) x1 = cl(x1 + dx, 0, x2 - min); else x2 = cl(x2 + dx, x1 + min, 1);
+  if (h.includes('n')) y1 = cl(y1 + dy, 0, y2 - min); else y2 = cl(y2 + dy, y1 + min, 1);
+  return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+}
+// redraw the photo through a canvas: crop (fractions) and/or turn a quarter clockwise
+async function reshape(crop, turn) {
+  const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('Could not read that photo')); i.src = pendingFile.url; }), c = crop || { x: 0, y: 0, w: 1, h: 1 };
+  const sx = Math.round(c.x * img.width), sy = Math.round(c.y * img.height), sw = Math.round(c.w * img.width), sh = Math.round(c.h * img.height), cv = document.createElement('canvas'), g = cv.getContext('2d');
+  cv.width = turn ? sh : sw; cv.height = turn ? sw : sh;
+  if (turn) { g.translate(sh, 0); g.rotate(Math.PI / 2); }
+  g.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+  const url = cv.toDataURL('image/jpeg', 0.85); pendingFile = { mime: 'image/jpeg', data: url.split(',')[1], url }; showPreview();
+}
+// iPhone and Android: the share sheet (Save Image / Save to Files); computers: a normal download
+async function saveImg() {
+  const f = pendingFile; if (!f || !f.url) return; const name = 'receipt-' + todayMY() + '.jpg';
+  const bin = atob(f.data), u8 = Uint8Array.from(bin, ch => ch.charCodeAt(0)), file = new File([u8], name, { type: 'image/jpeg' });   // fetch(data:) is blocked by our CSP
+  if (navigator.canShare && navigator.canShare({ files: [file] }) && /iPhone|iPad|Android/i.test(navigator.userAgent)) { try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = document.createElement('a'); a.href = f.url; a.download = name; document.body.append(a); a.click(); a.remove();
 }
 const b64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(r.error); r.readAsDataURL(f); });
 
@@ -1615,6 +1666,7 @@ const ACT = {
   emp: id => empForm(id), delemp: (_, b) => softDelete('Employees', b.closest('form').elements.id.value, 'staff'), payrun: () => payRun(), slip: id => slipForm(id), recalc: (_, b) => slipRecalc(b),
   delslip: (_, b) => softDelete('Payslips', b.closest('form').elements.id.value, 'payslip'), printslip: id => printSlip(id), slippdf: (id, b) => slipPdf(id, b.closest('form')), payslip: async (id, b) => { if (await saveSlip(b.closest('form'), true)) salForm(id); }, paystat: () => salForm(),
   paymonth: id => { S.payMonth = addMonths(S.payMonth || monthOf(todayMY()), +id); render(); },
+  crop: () => cropStart(), cropno: () => showPreview(), cropok: async () => { await reshape(S.crop); readReceipt(pendingFile); }, turn: () => reshape(null, true), saveimg: () => saveImg(),
   stockmove: id => stockForm(id), stockedit: id => stockForm(null, id), delmove: (_, b) => softDelete('StockMoves', b.closest('form').elements.id.value, 'move'),
   worklog: id => workForm(id), wfilter: id => { S.workFilter = id; render(); }, billtime: id => billTime(id), claimtrips: () => claimForm(),
   delwork: (_, b) => softDelete('WorkLogs', b.closest('form').elements.id.value, 'entry'),
@@ -1667,7 +1719,7 @@ function billForm(id) {
     <label for="b-no">Supplier's bill no.</label><input id="b-no" name="number" value="${esc(b.number || '')}">
     <label for="b-note">Note</label><input id="b-note" name="note" value="${esc(b.note || '')}">
     ${projField(b.project)}
-    <label>Bill copy</label>${b.fileUrl ? `<p><a href="${esc(b.fileUrl)}" target="_blank" rel="noopener">View saved bill ↗</a></p>` : ''}
+    <label>Bill copy</label>${b.fileUrl ? `<p class="row" style="gap:14px"><a href="${esc(b.fileUrl)}" target="_blank" rel="noopener">View saved bill ↗</a>${b.fileId ? `<a href="https://drive.google.com/uc?export=download&id=${encodeURIComponent(b.fileId)}" target="_blank" rel="noopener">Download ⬇</a>` : ''}</p>` : ''}
     <div class="row" style="gap:8px"><label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">📷 Camera<input type="file" accept="image/*" capture="environment" name="cam" class="hide"></label>
       <label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">Upload<input type="file" accept="image/*,application/pdf" name="file" class="hide"></label></div><div id="preview"></div>
     <input type="hidden" name="id" value="${esc(id || '')}">
@@ -2356,7 +2408,7 @@ document.addEventListener('change', async e => {
   if (e.target.matches('[data-bankacc]')) { S.bank = Object.assign({}, S.bank, { acc: e.target.value }); return render(); }
   if (e.target.name === 'bankcsv' && e.target.files[0]) { const acc = $('#bk-acc').value; try { S.bank = { acc, lines: parseBankCsv(await e.target.files[0].text()) }; } catch (x) { S.bank = { acc, err: x.message }; } return render(); }
   if (!['cam', 'file'].includes(e.target.name) || !e.target.files[0]) return;
-  try { pendingFile = await compress(e.target.files[0]); $('#preview').innerHTML = pendingFile.url ? `<img class="thumb" src="${pendingFile.url}" alt="Receipt preview">` : '<p>PDF attached ✓</p>'; readReceipt(pendingFile); }
+  try { pendingFile = await compress(e.target.files[0]); showPreview(); readReceipt(pendingFile); }
   catch (x) { toast(x.message); }
 });
 document.addEventListener('input', e => {

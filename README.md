@@ -83,6 +83,10 @@ Paste the new `Code.gs`, run `setup()` once (it adds the new columns and the `Wo
   - **PDF / send** makes the payslip PDF (employer and staff details, pay period, earnings with overtime hours, each deduction, net pay, employer contributions, year-to-date), files it in Drive `Payslips/YYYY-MM/` and opens WhatsApp to the staff member's phone. **Print** works offline as a backup. **Pay** saves the net pay as an expense; **Record this payment** saves what you pay KWSP, PERKESO and LHDN as one expense.
   - Needs server `2026-12-15.1`: paste `Code.gs`, run `setup()` (new columns), Deploy → New version.
 
+### Receipt photos: crop, turn, save
+
+After you take or upload a receipt photo (expense or bill), tap **✂️ Crop** and drag the corners (or the box) to cut away the table and background, then **Use this crop**. **↻ Turn** rotates it a quarter turn. **⬇ Save to phone** opens the share sheet on iPhone/Android (choose Save Image) or downloads it on a computer. Only the cropped photo is uploaded to Drive. A receipt already saved has **Download ⬇** next to "View saved receipt". Works offline; no server update needed.
+
 ### How the reports count
 
 - Only approved, not deleted entries count. Waiting or rejected ones are left out.
