@@ -821,7 +821,7 @@ function viewSettings() {
     <p class="muted" style="font-size:13px">Last synced: ${esc(ago(S.sync.last))} · ${S.outbox.length} change(s) waiting${S.sync.error ? `<br><span class="neg">${esc(S.sync.error)}</span>` : ''}</p>
     <p style="font-size:13px">${CONFIG.API_URL ? '✓ Google Sheet &amp; Drive connected' : '<span class="neg">Not connected: API_URL missing in index.html</span>'}</p>
     ${S.sync.error && /sign/i.test(S.sync.error) ? '<button class="btn" data-act="resign">Sign in again</button>' : ''}</section>
-  <section class="card"><h2>Business profile</h2><p style="margin:0 0 10px"><b>${esc(S.settings.businessName || 'Not set')}</b><br><span class="muted" style="font-size:13px">${esc([BTYPES[S.settings.businessType], NATURES[S.settings.nature]].filter(Boolean).join(' · '))}${S.settings.fyEnd ? ' · year ends ' + esc(S.settings.fyEnd) : ''}</span></p><button class="btn" data-act="profile">${S.me && S.me.role !== 'owner' ? 'View' : 'Edit'} profile</button></section>
+  <section class="card"><h2>Business profile</h2><p style="margin:0 0 10px"><b>${esc(S.settings.businessName || 'Not set')}</b><br><span class="muted" style="font-size:13px">${S.settings.logoThumb ? `<img src="${esc(S.settings.logoThumb)}" alt="Logo" style="max-height:40px;max-width:120px;display:block;margin:6px 0">` : ''}${esc([BTYPES[S.settings.businessType], NATURES[S.settings.nature]].filter(Boolean).join(' · '))}${S.settings.fyEnd ? ' · year ends ' + esc(S.settings.fyEnd) : ''}</span></p><button class="btn" data-act="profile">${S.me && S.me.role !== 'owner' ? 'View' : 'Edit'} profile</button></section>
   <section class="card"><h2>Businesses</h2><p style="margin:0 0 10px"><b>${esc(curBiz().name)}</b> is open<br><span class="muted" style="font-size:13px">${bizList().length} on this device</span></p><button class="btn" data-act="bizmenu">Switch or add</button></section>
   <section class="card"><h2>Shared with</h2><ul class="list">${S.members.map(m => `<li>${av(m.email)}<span class="grow">${esc(m.name)}<br><span class="muted" style="font-size:13px">${esc(m.email)}</span></span><span class="pill ${m.role === 'owner' ? 'p-lime' : 'p-lav'}">${m.role}</span></li>`).join('') || '<li class="muted">Members show after the first sync.</li>'}</ul>
     <p class="muted" style="font-size:13px">To invite: add a row to the Members tab of the Sheet.</p></section>
@@ -1167,8 +1167,25 @@ function profileForm() {
     : /address|bankDetails|invoiceNote|waTemplate/.test(k) ? `<label for="s-${k}">${l}</label><textarea id="s-${k}" name="${k}" rows="${/waTemplate/.test(k) ? 5 : 3}" ${ro ? 'readonly' : ''}>${esc(val(k))}</textarea>${k === 'waTemplateFriendly' ? '<p class="muted" style="font-size:12px">Words in {braces} are filled in: {customer} {invoice} {amount} {due} {daysLate} {link} {bank} {business}</p>' : ''}`
     : `<label for="s-${k}">${l}</label><input id="s-${k}" name="${k}" ${k === 'transitionDate' ? 'type="date"' : ''} value="${esc(val(k))}" ${ro ? 'readonly' : ''}>`;
   openDlg(`<form id="profform"><h3 id="dlgtitle">Business profile</h3>${ro ? '<p class="muted">Only the owner can change these.</p>' : '<p class="muted">Shown on invoices and quotations. Needs internet to save.</p>'}
+    <label>Logo on invoices, quotations and statements</label><div class="row" style="gap:10px;flex-wrap:wrap">${v.logoThumb ? `<img src="${esc(v.logoThumb)}" alt="Current logo" style="max-height:56px;max-width:140px;background:#fff;border-radius:8px;padding:4px">` : '<span class="muted">No logo yet</span>'}
+      ${ro ? '' : `<label class="btn" style="margin:0;color:var(--text)">${v.logoThumb ? 'Change' : 'Add logo'}<input type="file" name="logofile" accept="image/png,image/jpeg" class="hide"></label>${v.logoThumb ? '<button type="button" class="btn danger" data-act="dellogo">Remove</button>' : ''}`}</div>
     ${PROFILE.map(field).join('')}
     <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="close">${ro ? 'Close' : 'Cancel'}</button>${ro ? '' : '<button class="btn primary">Save</button>'}</div></form>`);
+}
+// logo: up to 600px for the PDF (PNG keeps a see-through background; a big one becomes JPG on white) and a 96px copy for the app
+async function setLogo(file) {
+  const token = await freshToken(); if (!token) return toast('Sign in again first');
+  let body = { action: 'logo', token, device: device() };
+  if (file) {
+    const img = await createImageBitmap(file).catch(() => null); if (!img) return toast('Could not read that picture');
+    const draw = (max, bg) => { const k = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas'), g = c.getContext('2d'); c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k)); if (bg) { g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); } g.drawImage(img, 0, 0, c.width, c.height); return c; };
+    let mime = 'image/png', url = draw(600).toDataURL(mime);
+    if (url.length > 1200000) { mime = 'image/jpeg'; url = draw(600, true).toDataURL(mime, 0.9); }
+    body = Object.assign(body, { mime, data: url.split(',')[1], thumb: draw(96).toDataURL('image/png') });
+  }
+  toast(file ? 'Saving logo…' : 'Removing logo…');
+  try { const r = await api(body); S.settings = r.settings; await meta('settings', S.settings); toast(file ? 'Logo saved. New PDFs will show it.' : 'Logo removed'); dlg.close(); render(); profileForm(); }
+  catch (e) { toast(e.message); }
 }
 async function saveProfile(form) {
   // shortcut: profile saves straight to the server (owner only, online); fine for rare edits, queue it if that ever hurts
@@ -1371,6 +1388,7 @@ Object.assign(ACT, {
   rec: id => recForm(id), delrec: (_, b) => softDelete('Recurring', b.closest('form').elements.id.value, 'recurring item'),
   supp: id => partyForm('Suppliers', id), delsupp: (_, b) => softDelete('Suppliers', b.closest('form').elements.id.value, 'supplier'),
   budyear: () => budgetYearForm(),
+  dellogo: () => confirm('Remove the logo from new PDFs?') && setLogo(null),
   bizmenu: () => bizMenu(), usebiz: id => id === curBiz().id ? dlg.close() : switchBiz(id), addbiz: () => bizForm(), delbiz: () => delBiz(),
   setmonth: id => { S.month = id; render(); }, expcat: id => { S.expCat = id === '*' || S.expCat === id ? null : id; render(); },
   gocat: id => { S.month = monthOf(todayMY()); S.expTab = 'expenses'; S.expCat = id; location.hash = 'expenses'; render(); },
@@ -1900,6 +1918,7 @@ document.addEventListener('click', e => {
 function resign() { S.session.exp = 0; localStorage.removeItem(srvKey()); if (gisReady()) google.accounts.id.prompt(n => { if (n.isNotDisplayed && n.isNotDisplayed() || n.isSkippedMoment && n.isSkippedMoment()) showSignin('Sign in again to keep syncing. Your data on this device is safe.'); }); }
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // tap outside closes
 document.addEventListener('change', async e => {
+  if (e.target.name === 'logofile' && e.target.files[0]) return setLogo(e.target.files[0]);
   if (e.target.matches('[data-bankacc]')) { S.bank = Object.assign({}, S.bank, { acc: e.target.value }); return render(); }
   if (e.target.name === 'bankcsv' && e.target.files[0]) { const acc = $('#bk-acc').value; try { S.bank = { acc, lines: parseBankCsv(await e.target.files[0].text()) }; } catch (x) { S.bank = { acc, err: x.message }; } return render(); }
   if (!['cam', 'file'].includes(e.target.name) || !e.target.files[0]) return;

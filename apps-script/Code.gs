@@ -7,7 +7,7 @@
 // Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-12.1';
+const VERSION = '2026-12-13.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -73,6 +73,7 @@ function doPost(e) {
     if (req.action === 'sync') return out(sync(req, me));
     if (req.action === 'upload') return out(upload(req, me));
     if (req.action === 'settings') return out(saveSettings(req, me));
+    if (req.action === 'logo') return out(saveLogo(req, me));
     if (req.action === 'pdf') return out(invoicePdf(req, me));
     if (req.action === 'decide') return out(decide(req, me));
     if (req.action === 'log') return out(readLog(req));
@@ -362,7 +363,7 @@ function customerStatement(req, me) {
   const invs = readTable(ss, 'Invoices', cache).list.filter(i => i.customerId === cu.id), ids = {}; invs.forEach(i => ids[i.id] = 1);
   const st = statementRows(invs, readTable(ss, 'Transactions', cache).list.filter(t => t.kind === 'income' && ids[t.invoiceId]), req.from, req.to), s = settings();
   const e = v => String(v == null ? '' : v).replace(/[&<>"]/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[x]), m = c => (c < 0 ? '-' : '') + 'RM ' + (Math.abs(c) / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const html = '<html><body style="font-family:Arial,sans-serif;font-size:11pt;margin:30px"><b style="font-size:16pt">' + e(s.businessName) + '</b><br>' + e(s.address).replace(/\n/g, '<br>') +
+  const html = '<html><body style="font-family:Arial,sans-serif;font-size:11pt;margin:30px">' + logoTag(s) + '<b style="font-size:16pt">' + e(s.businessName) + '</b><br>' + e(s.address).replace(/\n/g, '<br>') +
     '<h2>Statement of account</h2><p>' + e(cu.name) + '<br>' + e(cu.address).replace(/\n/g, '<br>') + '</p><p>Period: ' + req.from + ' to ' + req.to + '</p>' +
     '<table width="100%" cellpadding="6" style="border-collapse:collapse"><tr style="background:#eee"><th align="left">Date</th><th align="left">Details</th><th align="right">Amount</th><th align="right">Balance</th></tr>' +
     '<tr><td>' + req.from + '</td><td>Balance brought forward</td><td></td><td align="right">' + m(st.open) + '</td></tr>' +
@@ -528,6 +529,31 @@ function saveSettings(req, me) {
     return { ok: true, settings: settings() };
   } finally { lock.releaseLock(); }
 }
+// Logo: the full picture is kept in the Business folder (read when a PDF is made); a small copy goes in Settings for the app to show
+function saveLogo(req, me) {
+  if (me.role !== 'owner') throw new Error('Only the owner can change the logo');
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(25000)) throw fail('Busy, try again', 'busy');
+  try {
+    const old = settings().logoFileId;
+    let id = '', thumb = '';
+    if (req.data) {
+      if (!/^image\/(png|jpeg)$/.test(req.mime || '')) throw new Error('Logo must be a PNG or JPG picture');
+      if (String(req.data).length > 1500000) throw new Error('Logo picture is too big');
+      if (!/^data:image\/png;base64,[A-Za-z0-9+\/=]+$/.test(req.thumb || '') || req.thumb.length > 20000) throw new Error('Bad logo preview');
+      id = DriveApp.getFolderById(prop('ROOT_FOLDER_ID')).createFile(Utilities.newBlob(Utilities.base64Decode(req.data), req.mime, 'Logo.' + (req.mime === 'image/png' ? 'png' : 'jpg'))).getId();
+      thumb = req.thumb;
+    }
+    if (old) { try { DriveApp.getFileById(old).setTrashed(true); } catch (x) {} }
+    setSetting('logoFileId', id); setSetting('logoThumb', thumb);
+    log(book(), me, String(req.device || ''), 'update', 'Settings', '', id ? 'Changed the logo' : 'Removed the logo', null, null);
+    return { ok: true, settings: settings() };
+  } finally { lock.releaseLock(); }
+}
+// the logo as an <img> for the PDF; a missing or unreadable file just leaves it out
+function logoTag(s) {
+  if (!s.logoFileId) return '';
+  try { const b = DriveApp.getFileById(s.logoFileId).getBlob(); return '<img src="data:' + b.getContentType() + ';base64,' + Utilities.base64Encode(b.getBytes()) + '" style="max-height:70px;max-width:220px"><br>'; } catch (x) { return ''; }
+}
 
 // Invoice or quote as a PDF in Business/Invoices/YYYY-MM/, e.g. INV-0015_CustomerC.pdf
 function invoicePdf(req, me) {
@@ -557,9 +583,9 @@ function docHtml(d, s, cu, lines, pays, isQ) {
   const paid = pays.reduce((a, t) => a + (Number(t.amount) || 0), 0), due = Math.max(0, (Number(d.total) || 0) - paid);
   const nl = v => e(v).replace(/\n/g, '<br>');
   return '<html><body style="font-family:Arial,sans-serif;font-size:11pt;color:#111;margin:30px">' +
-    '<table width="100%"><tr><td valign="top"><b style="font-size:16pt">' + e(s.businessName) + '</b><br>' + (s.ssmNo ? 'Reg. no: ' + e(s.ssmNo) + '<br>' : '') + nl(s.address) +
+    '<table width="100%"><tr><td valign="top">' + logoTag(s) + '<b style="font-size:16pt">' + e(s.businessName) + '</b><br>' + (s.ssmNo ? 'Reg. no: ' + e(s.ssmNo) + '<br>' : '') + nl(s.address) +
     (s.phone ? '<br>' + e(s.phone) : '') + (s.email ? '<br>' + e(s.email) : '') + (s.tin ? '<br>TIN: ' + e(s.tin) : '') + (s.sstNo ? '<br>SST no: ' + e(s.sstNo) : '') + '</td>' +
-    '<td valign="top" align="right"><b style="font-size:20pt">' + (isQ ? 'QUOTATION' : 'INVOICE') + '</b><br>' + e(d.number || 'DRAFT') +
+    '<td valign="top" align="right"><b style="font-size:20pt">' + (isQ ? 'QUOTATION' : 'INVOICE') + '</b>' + (!isQ && paid > 0 && due === 0 ? '<br><b style="font-size:14pt;color:#2a7a00;border:2px solid #2a7a00;padding:2px 8px">PAID</b>' : '') + '<br>' + e(d.number || 'DRAFT') +
     '<br>Date: ' + dt(d.issueDate) + (isQ ? '<br>Valid until: ' + dt(d.validUntil) : '<br>Due: ' + dt(d.dueDate)) + '</td></tr></table>' +
     '<p><b>Bill to</b><br>' + e(cu.name) + '<br>' + nl(cu.address) + (cu.tin ? '<br>TIN: ' + e(cu.tin) : '') + (cu.regNo ? '<br>Reg. no: ' + e(cu.regNo) : '') + '</p>' +
     '<table width="100%" cellpadding="6" style="border-collapse:collapse"><tr style="background:#eee"><th align="left">Description</th><th align="right">Qty</th><th align="right">Unit price</th><th align="right">Amount</th></tr>' +

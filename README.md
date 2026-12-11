@@ -34,6 +34,10 @@ Extra for phases 7–8 (all optional):
 - **Ledger link:** Script Properties → add `LEDGER_URL` (Ledger's `/exec` link), `LEDGER_KEY` (the `KEY` at the top of Ledger's script; it must not be `''`), `LEDGER_ACCOUNT` (the name of the Ledger account your drawings go into, e.g. `Maybank`) and, if you like, `LEDGER_CATEGORY` (a Ledger category name). Only the owner's own capital in and drawings are sent, with fixed ids `biz-<id>`; edits update them and deletes remove them. It runs at each sync and again at 7am. Settings → Ledger link shows the last result.
 - **Dashboard tile:** Script Properties → `SUMMARY_KEY` (any long random text). Then `GET <exec URL>?action=summary&key=<SUMMARY_KEY>` returns `{ cash, toCollect, overdueCount, overdueAmount, pendingApprovals, salesGoalPct, lastSync }`. The Dashboard repo is not in this project, so its tile is not built here.
 
+### Logo
+
+Settings → Business profile → **Add logo** (owner only, needs internet). Use a PNG or JPG; a PNG with a see-through background looks best. The logo is saved in your `Business` Drive folder and printed at the top of new invoices, quotations and statements. PDFs made before keep their old look: open the invoice and make the PDF again. A fully paid invoice also shows a **PAID** stamp, so it can be sent as the receipt. Needs server version `2026-12-13.1`.
+
 ### Staying signed in
 
 A Google sign-in lasts only 1 hour, so after you sign in with Google once, the server gives that phone its own sign-in key. The key lasts **180 days from the last time the app is used**, so a phone used every few months never asks again. Only a scrambled copy (SHA-256) is kept, in Script Properties, not in the Sheet.
