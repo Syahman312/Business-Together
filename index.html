@@ -1267,13 +1267,13 @@ function empForm(id) {
   const e = id ? S.rows.Employees.get(id) : { startDate: todayMY() }, f = (k, l, t = 'text', x = '') => `<label for="e-${k}">${l}</label><input id="e-${k}" name="${k}" type="${t}" ${x} value="${esc(e[k] || '')}">`;
   openDlg(`<form id="empform"><h3 id="dlgtitle">${id ? 'Edit staff' : 'New staff'}</h3>${f('name', 'Name', 'text', 'required')}${f('position', 'Job')}${f('salary', 'Basic salary a month (RM)', 'text', 'inputmode="decimal" required')}
     <div class="row" style="gap:8px"><span class="grow">${f('startDate', 'Started', 'date')}</span><span class="grow">${f('endDate', 'Left', 'date')}</span></div>
-    ${f('icNo', 'IC no.')}${f('bankAccount', 'Bank account')}${f('epfNo', 'EPF no.')}${f('socsoNo', 'SOCSO no.')}${f('taxNo', 'Tax no.')}
+    ${f('phone', 'Phone (for WhatsApp)', 'tel')}${f('icNo', 'IC no.')}${f('bankAccount', 'Bank account')}${f('epfNo', 'EPF no.')}${f('socsoNo', 'SOCSO no.')}${f('taxNo', 'Tax no.')}
     <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="over60" style="width:22px;min-height:22px" ${e.over60 === 'true' ? 'checked' : ''}> Aged 60 or more</label>${f('note', 'Note')}
     <input type="hidden" name="id" value="${esc(id || '')}"><div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delemp">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
 async function saveEmp(form) {
   const d = Object.fromEntries(new FormData(form)), sal = num(d.salary); if (!(sal > 0)) return toast('Type the salary');
-  const keep = ['name', 'position', 'startDate', 'endDate', 'icNo', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'note'].reduce((o, k) => (o[k] = d[k].trim(), o), {});
+  const keep = ['name', 'position', 'phone', 'startDate', 'endDate', 'icNo', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'note'].reduce((o, k) => (o[k] = d[k].trim(), o), {});
   await save('Employees', Object.assign({}, S.rows.Employees.get(d.id) || {}, keep, { salary: fromCents(toCents(sal)), over60: d.over60 ? 'true' : 'false' }));
   dlg.close(); toast('Saved'); render();
 }
@@ -1290,7 +1290,7 @@ function slipForm(id) {
     <p class="muted" style="font-size:13px">EPF, SOCSO, EIS and PCB are estimates; type the official amounts if they differ. Overtime is left out of the estimates.</p>
     <p class="row spread" style="font-size:18px"><b>Net pay</b><b id="p-net">${money(fromCents(slipNet(p)))}</b></p>
     <input type="hidden" name="id" value="${esc(id)}">
-    <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button type="button" class="btn danger" data-act="delslip">Delete</button><button type="button" class="btn" data-act="recalc">Work out again</button><button type="button" class="btn" data-act="printslip" data-id="${id}">Print</button><span class="grow"></span>${p.paidDate ? '' : '<button type="button" class="btn" data-act="payslip" data-id="' + id + '">Pay</button>'}<button class="btn primary">Save</button></div></form>`);
+    <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button type="button" class="btn danger" data-act="delslip">Delete</button><button type="button" class="btn" data-act="recalc">Work out again</button><button type="button" class="btn" data-act="slippdf" data-id="${id}">PDF / send</button><button type="button" class="btn" data-act="printslip" data-id="${id}">Print</button><span class="grow"></span>${p.paidDate ? '' : '<button type="button" class="btn" data-act="payslip" data-id="' + id + '">Pay</button>'}<button class="btn primary">Save</button></div></form>`);
   const f = $('#slipform'), upd = () => { $('#p-net').innerHTML = money(fromCents(slipNet(Object.fromEntries(new FormData(f))))); }; f.addEventListener('input', upd);
 }
 function slipRecalc(b) {
@@ -1320,6 +1320,22 @@ async function saveSal(form) {
     await save('Payslips', Object.assign({}, p, { paidDate: d.date, accountId: d.accountId, txId: t.id }));
   } else await save('Transactions', { kind: 'expense', date: d.date, amount: fromCents(st.epf + st.socso + st.eis + st.pcb), categoryId: d.categoryId, accountId: d.accountId, shop: 'Statutory ' + d.month, note: `EPF ${fmt(fromCents(st.epf))}, SOCSO ${fmt(fromCents(st.socso))}, EIS ${fmt(fromCents(st.eis))}, PCB ${fmt(fromCents(st.pcb))}` });
   dlg.close(); toast('Expense saved'); render();
+}
+// saves the slip first, makes the PDF on the server (Drive › Payslips), then offers WhatsApp to the staff member
+async function slipPdf(id, form) {
+  if (form && !(await saveSlip(form, true))) return;
+  const p = S.rows.Payslips.get(id), e = S.rows.Employees.get(p.employeeId) || {};
+  busy('Making the payslip…');
+  try {
+    if (pending(id)) { await sync(); if (pending(id)) throw new Error('Could not sync yet — try again when online, or use Print'); }
+    const token = await freshToken(); if (!token) throw new Error('Sign in again first');
+    const r = await api({ action: 'payslip', token, device: device(), id, share: true }), phone = String(e.phone || '').replace(/\D/g, '').replace(/^0/, '60');
+    const msg = `Hi ${e.name || ''}, your payslip for ${p.month}: net pay ${fmt(fromCents(slipNet(p)))}.\n${r.url}\n\n${S.settings.businessName || ''}`; S.waMsg = msg;
+    openDlg(`<h3 id="dlgtitle">Payslip ready</h3><p class="muted">${esc(e.name || '')} · ${esc(p.month)} · saved in Drive › Business › Payslips.</p>
+      <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap"><a class="btn primary" style="text-decoration:none;display:inline-flex;align-items:center" href="${esc(r.url)}" target="_blank" rel="noopener">Open PDF</a>
+      <a class="btn" style="text-decoration:none;display:inline-flex;align-items:center" href="https://wa.me/${phone}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">WhatsApp</a><button class="btn" data-act="copywa">Copy message</button>
+      <span class="grow"></span><button class="btn" data-act="slip" data-id="${id}">Back</button></div>`);
+  } catch (x) { dlg.close(); toast(/Unknown request/.test(x.message) ? 'Update the server (new Code.gs) to make payslip PDFs; Print still works' : x.message); }
 }
 function printSlip(id) {
   const p = S.rows.Payslips.get(id), e = S.rows.Employees.get(p.employeeId) || {}, s = S.settings, r = (l, k) => `<tr><td>${l}</td><td style="text-align:right">${fmt(fromCents(c$(p, k)))}</td></tr>`;
@@ -1554,7 +1570,7 @@ const ACT = {
   usecredit: id => useCreditForm(id), refund: id => refundForm(id), receipt: id => makeReceipt(id), dorder: id => openPdf(id, 'do'),
   partbill: id => partBill(id), billrest: id => partBill(id, true),
   emp: id => empForm(id), delemp: (_, b) => softDelete('Employees', b.closest('form').elements.id.value, 'staff'), payrun: () => payRun(), slip: id => slipForm(id), recalc: (_, b) => slipRecalc(b),
-  delslip: (_, b) => softDelete('Payslips', b.closest('form').elements.id.value, 'payslip'), printslip: id => printSlip(id), payslip: async (id, b) => { if (await saveSlip(b.closest('form'), true)) salForm(id); }, paystat: () => salForm(),
+  delslip: (_, b) => softDelete('Payslips', b.closest('form').elements.id.value, 'payslip'), printslip: id => printSlip(id), slippdf: (id, b) => slipPdf(id, b.closest('form')), payslip: async (id, b) => { if (await saveSlip(b.closest('form'), true)) salForm(id); }, paystat: () => salForm(),
   paymonth: id => { S.payMonth = addMonths(S.payMonth || monthOf(todayMY()), +id); render(); },
   stockmove: id => stockForm(id), stockedit: id => stockForm(null, id), delmove: (_, b) => softDelete('StockMoves', b.closest('form').elements.id.value, 'move'),
   worklog: id => workForm(id), wfilter: id => { S.workFilter = id; render(); }, billtime: id => billTime(id), claimtrips: () => claimForm(),

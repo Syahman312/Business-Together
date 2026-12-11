@@ -7,7 +7,7 @@
 // Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-14.1';
+const VERSION = '2026-12-15.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -31,7 +31,7 @@ const TABLES = {
   Closes: ['month', 'checklist', 'lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'],
   WorkLogs: ['date', 'type', 'customerId', 'project', 'hours', 'km', 'rate', 'note', 'invoiceId', 'txId'],   // type: time or trip
   StockMoves: ['date', 'itemId', 'qty', 'unitCost', 'note', 'billId'],   // stock in (+) and adjustments (±); sales come from invoice lines
-  Employees: ['name', 'icNo', 'position', 'salary', 'startDate', 'endDate', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'over60', 'note'],
+  Employees: ['name', 'icNo', 'position', 'salary', 'startDate', 'endDate', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'over60', 'note', 'phone'],
   Payslips: ['employeeId', 'month', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net', 'paidDate', 'accountId', 'txId', 'note'],
 };
 const PLAIN = { Members: ['email', 'name', 'role', 'active', 'share'], Log: ['at', 'email', 'device', 'action', 'table', 'recordId', 'summary', 'before', 'after'], Settings: ['key', 'value'] };
@@ -79,6 +79,7 @@ function doPost(e) {
     if (req.action === 'settings') return out(saveSettings(req, me));
     if (req.action === 'logo') return out(saveLogo(req, me));
     if (req.action === 'receipt') return out(paymentReceipt(req, me));
+    if (req.action === 'payslip') return out(payslipPdf(req, me));
     if (req.action === 'pdf') return out(invoicePdf(req, me));
     if (req.action === 'decide') return out(decide(req, me));
     if (req.action === 'log') return out(readLog(req));
@@ -643,6 +644,31 @@ function paymentReceipt(req, me) {
   if (req.share) { try { f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (x) {} }
   log(ss, me, String(req.device || ''), 'pdf', 'Transactions', t.id, 'Made receipt ' + t.receiptNo, null, null);
   return { url: f.getUrl(), receiptNo: t.receiptNo, row: t };
+}
+
+// payslip PDF, filed in Drive Payslips/YYYY-MM; the slip's figures are the ones saved from the app
+function payslipPdf(req, me) {
+  const ss = book(), cache = {}, p = readTable(ss, 'Payslips', cache).byId[req.id];
+  if (!p || p.deletedAt) throw new Error('Not synced yet: sync, then try again');
+  const em = readTable(ss, 'Employees', cache).byId[p.employeeId] || {}, s = settings(), c = v => Math.round((Number(v) || 0) * 100);
+  const e = v => String(v == null ? '' : v).replace(/[&<>"]/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[x]), m = cents => 'RM ' + (cents / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const gross = c(p.basic) + c(p.allowance) + c(p.overtime), ded = c(p.epfEe) + c(p.socsoEe) + c(p.eisEe) + c(p.pcb) + c(p.deduction), net = gross - ded;
+  const row = (l, k) => c(p[k]) ? '<tr><td>' + l + '</td><td align="right">' + m(c(p[k])) + '</td></tr>' : '';
+  const tot = (l, v) => '<tr><td style="border-top:1px solid #111"><b>' + l + '</b></td><td align="right" style="border-top:1px solid #111"><b>' + m(v) + '</b></td></tr>';
+  const mon = Utilities.formatDate(new Date(p.month + '-01T00:00:00'), TZ, 'MMMM yyyy'), info = (l, v) => v ? '<tr><td style="color:#555">' + l + '</td><td>' + e(v) + '</td></tr>' : '';
+  const html = '<html><body style="font-family:Arial,sans-serif;font-size:10.5pt;color:#111;margin:30px"><table width="100%"><tr><td valign="top">' + logoTag(s) + '<b style="font-size:15pt">' + e(s.businessName) + '</b><br>' +
+    (s.ssmNo ? 'Reg. no: ' + e(s.ssmNo) + '<br>' : '') + e(s.address).replace(/\n/g, '<br>') + '</td><td valign="top" align="right"><b style="font-size:20pt">PAYSLIP</b><br>' + e(mon) + '</td></tr></table>' +
+    '<table cellpadding="4" style="margin-top:18px">' + info('Name', em.name) + info('IC no.', em.icNo) + info('Position', em.position) + info('EPF no.', em.epfNo) + info('SOCSO no.', em.socsoNo) + info('Income tax no.', em.taxNo) + info('Bank account', em.bankAccount) + '</table>' +
+    '<table width="100%" style="margin-top:18px"><tr><td valign="top" width="48%"><b>EARNINGS</b><table width="100%" cellpadding="5">' + row('Basic salary', 'basic') + row('Allowances', 'allowance') + row('Overtime', 'overtime') + tot('Gross pay', gross) + '</table></td><td width="4%"></td>' +
+    '<td valign="top" width="48%"><b>DEDUCTIONS</b><table width="100%" cellpadding="5">' + row('EPF (KWSP)', 'epfEe') + row('SOCSO (PERKESO)', 'socsoEe') + row('EIS (SIP)', 'eisEe') + row('PCB / MTD', 'pcb') + row('Other deductions', 'deduction') + tot('Total deductions', ded) + '</table></td></tr></table>' +
+    '<table width="100%" cellpadding="10" style="margin-top:18px;background:#eef3e0"><tr><td><b style="font-size:13pt">NET PAY</b></td><td align="right"><b style="font-size:16pt">' + m(net) + '</b></td></tr></table>' +
+    '<p style="margin-top:18px"><b>EMPLOYER CONTRIBUTIONS</b> (not deducted from pay)</p><table cellpadding="5">' + row('EPF (KWSP)', 'epfEr') + row('SOCSO (PERKESO)', 'socsoEr') + row('EIS (SIP)', 'eisEr') + '</table>' +
+    (p.paidDate ? '<p>Paid on ' + Utilities.formatDate(new Date(p.paidDate + 'T00:00:00'), TZ, 'd MMM yyyy') + (em.bankAccount ? ' to ' + e(em.bankAccount) : '') + '</p>' : '') + (p.note ? '<p>' + e(p.note) + '</p>' : '') +
+    '<p style="color:#777;font-size:9pt;margin-top:40px">Computer-generated payslip; no signature required.</p></body></html>';
+  const f = monthFolder('Payslips', p.month + '-01').createFile(Utilities.newBlob(html, 'text/html', 'x.html').getAs('application/pdf').setName('Payslip_' + p.month + '_' + String(em.name || '').replace(/[^\w\- ]+/g, '').replace(/\s+/g, '').slice(0, 40) + '.pdf'));
+  if (req.share) { try { f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (x) {} }
+  log(ss, me, String(req.device || ''), 'pdf', 'Payslips', p.id, 'Made payslip ' + p.month + ' ' + (em.name || ''), null, null);
+  return { url: f.getUrl() };
 }
 
 /* ---------------- recurring: posted every morning by a time trigger ---------------- */
