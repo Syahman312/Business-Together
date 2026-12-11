@@ -31,8 +31,8 @@ const TABLES = {
   Closes: ['month', 'checklist', 'lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'],
   WorkLogs: ['date', 'type', 'customerId', 'project', 'hours', 'km', 'rate', 'note', 'invoiceId', 'txId'],   // type: time or trip
   StockMoves: ['date', 'itemId', 'qty', 'unitCost', 'note', 'billId'],   // stock in (+) and adjustments (±); sales come from invoice lines
-  Employees: ['name', 'icNo', 'position', 'salary', 'startDate', 'endDate', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'over60', 'note', 'phone'],
-  Payslips: ['employeeId', 'month', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net', 'paidDate', 'accountId', 'txId', 'note'],
+  Employees: ['name', 'icNo', 'position', 'salary', 'startDate', 'endDate', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'over60', 'note', 'phone', 'taxCategory', 'children'],
+  Payslips: ['employeeId', 'month', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net', 'paidDate', 'accountId', 'txId', 'note', 'otHours'],
 };
 const PLAIN = { Members: ['email', 'name', 'role', 'active', 'share'], Log: ['at', 'email', 'device', 'action', 'table', 'recordId', 'summary', 'before', 'after'], Settings: ['key', 'value'] };
 // Tables the app may write in this phase. Later phases add to this list.
@@ -651,18 +651,22 @@ function payslipPdf(req, me) {
   const ss = book(), cache = {}, p = readTable(ss, 'Payslips', cache).byId[req.id];
   if (!p || p.deletedAt) throw new Error('Not synced yet: sync, then try again');
   const em = readTable(ss, 'Employees', cache).byId[p.employeeId] || {}, s = settings(), c = v => Math.round((Number(v) || 0) * 100);
+  const yr = readTable(ss, 'Payslips', cache).list.filter(q => !q.deletedAt && q.employeeId === p.employeeId && String(q.month).slice(0, 4) === String(p.month).slice(0, 4) && String(q.month) <= String(p.month));
+  const ytd = k => yr.reduce((a, q) => a + k.reduce((b, f) => b + c(q[f]), 0), 0);
   const e = v => String(v == null ? '' : v).replace(/[&<>"]/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[x]), m = cents => 'RM ' + (cents / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const gross = c(p.basic) + c(p.allowance) + c(p.overtime), ded = c(p.epfEe) + c(p.socsoEe) + c(p.eisEe) + c(p.pcb) + c(p.deduction), net = gross - ded;
   const row = (l, k) => c(p[k]) ? '<tr><td>' + l + '</td><td align="right">' + m(c(p[k])) + '</td></tr>' : '';
   const tot = (l, v) => '<tr><td style="border-top:1px solid #111"><b>' + l + '</b></td><td align="right" style="border-top:1px solid #111"><b>' + m(v) + '</b></td></tr>';
   const mon = Utilities.formatDate(new Date(p.month + '-01T00:00:00'), TZ, 'MMMM yyyy'), info = (l, v) => v ? '<tr><td style="color:#555">' + l + '</td><td>' + e(v) + '</td></tr>' : '';
   const html = '<html><body style="font-family:Arial,sans-serif;font-size:10.5pt;color:#111;margin:30px"><table width="100%"><tr><td valign="top">' + logoTag(s) + '<b style="font-size:15pt">' + e(s.businessName) + '</b><br>' +
-    (s.ssmNo ? 'Reg. no: ' + e(s.ssmNo) + '<br>' : '') + e(s.address).replace(/\n/g, '<br>') + '</td><td valign="top" align="right"><b style="font-size:20pt">PAYSLIP</b><br>' + e(mon) + '</td></tr></table>' +
+    (s.ssmNo ? 'Reg. no: ' + e(s.ssmNo) + '<br>' : '') + e(s.address).replace(/\n/g, '<br>') + '</td><td valign="top" align="right"><b style="font-size:20pt">PAYSLIP</b><br>' + e(mon) + '<br><span style="font-size:9pt">Pay period: 1 to ' + new Date(Number(p.month.slice(0, 4)), Number(p.month.slice(5, 7)), 0).getDate() + ' ' + e(mon) + '</span></td></tr></table>' +
     '<table cellpadding="4" style="margin-top:18px">' + info('Name', em.name) + info('IC no.', em.icNo) + info('Position', em.position) + info('EPF no.', em.epfNo) + info('SOCSO no.', em.socsoNo) + info('Income tax no.', em.taxNo) + info('Bank account', em.bankAccount) + '</table>' +
-    '<table width="100%" style="margin-top:18px"><tr><td valign="top" width="48%"><b>EARNINGS</b><table width="100%" cellpadding="5">' + row('Basic salary', 'basic') + row('Allowances', 'allowance') + row('Overtime', 'overtime') + tot('Gross pay', gross) + '</table></td><td width="4%"></td>' +
+    '<table width="100%" style="margin-top:18px"><tr><td valign="top" width="48%"><b>EARNINGS</b><table width="100%" cellpadding="5">' + row('Basic salary', 'basic') + row('Allowances', 'allowance') + row('Overtime' + (Number(p.otHours) ? ' (' + e(p.otHours) + ' hours)' : ''), 'overtime') + tot('Gross pay', gross) + '</table></td><td width="4%"></td>' +
     '<td valign="top" width="48%"><b>DEDUCTIONS</b><table width="100%" cellpadding="5">' + row('EPF (KWSP)', 'epfEe') + row('SOCSO (PERKESO)', 'socsoEe') + row('EIS (SIP)', 'eisEe') + row('PCB / MTD', 'pcb') + row('Other deductions', 'deduction') + tot('Total deductions', ded) + '</table></td></tr></table>' +
     '<table width="100%" cellpadding="10" style="margin-top:18px;background:#eef3e0"><tr><td><b style="font-size:13pt">NET PAY</b></td><td align="right"><b style="font-size:16pt">' + m(net) + '</b></td></tr></table>' +
     '<p style="margin-top:18px"><b>EMPLOYER CONTRIBUTIONS</b> (not deducted from pay)</p><table cellpadding="5">' + row('EPF (KWSP)', 'epfEr') + row('SOCSO (PERKESO)', 'socsoEr') + row('EIS (SIP)', 'eisEr') + '</table>' +
+    '<p style="margin-top:14px"><b>YEAR TO DATE</b> (' + e(p.month.slice(0, 4)) + ')</p><table cellpadding="5"><tr><td>Gross pay</td><td align="right">' + m(ytd(['basic', 'allowance', 'overtime'])) + '</td><td width="30"></td><td>EPF (employee)</td><td align="right">' + m(ytd(['epfEe'])) + '</td></tr>' +
+    '<tr><td>SOCSO (employee)</td><td align="right">' + m(ytd(['socsoEe'])) + '</td><td></td><td>EIS (employee)</td><td align="right">' + m(ytd(['eisEe'])) + '</td></tr><tr><td>PCB</td><td align="right">' + m(ytd(['pcb'])) + '</td><td></td><td>Net pay</td><td align="right">' + m(ytd(['basic', 'allowance', 'overtime']) - ytd(['epfEe', 'socsoEe', 'eisEe', 'pcb', 'deduction'])) + '</td></tr></table>' +
     (p.paidDate ? '<p>Paid on ' + Utilities.formatDate(new Date(p.paidDate + 'T00:00:00'), TZ, 'd MMM yyyy') + (em.bankAccount ? ' to ' + e(em.bankAccount) : '') + '</p>' : '') + (p.note ? '<p>' + e(p.note) + '</p>' : '') +
     '<p style="color:#777;font-size:9pt;margin-top:40px">Computer-generated payslip; no signature required.</p></body></html>';
   const f = monthFolder('Payslips', p.month + '-01').createFile(Utilities.newBlob(html, 'text/html', 'x.html').getAs('application/pdf').setName('Payslip_' + p.month + '_' + String(em.name || '').replace(/[^\w\- ]+/g, '').replace(/\s+/g, '').slice(0, 40) + '.pdf'));

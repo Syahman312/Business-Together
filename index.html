@@ -410,17 +410,32 @@ function caFor(a, fy, fyEnd) {
 }
 const PIT = [[500000, 0], [2000000, 1], [3500000, 3], [5000000, 6], [7000000, 11], [10000000, 19], [40000000, 25], [60000000, 26], [200000000, 28], [Infinity, 30]];   // cents, resident individual
 function taxIndividual(c) { let t = 0, low = 0; for (const [top, r] of PIT) { if (c > low) t += (Math.min(c, top) - low) * r / 100; low = top; } return Math.round(t); }
-// Malaysian payroll estimates, in cents, from the wage that counts (basic + allowances)
-// shortcut: KWSP and PERKESO use wage-band tables, so a slip can differ by sen to a ringgit; switch to the tables if exact amounts matter
-function payCalc(wage, over60) {
-  const up = c => Math.ceil(Math.round(c) / 100) * 100, cap = Math.min(wage, 600000);   // SOCSO and EIS stop at RM 6,000
-  return over60 ? { epfEe: 0, epfEr: up(wage * 0.04), socsoEe: 0, socsoEr: Math.round(cap * 0.0125), eisEe: 0, eisEr: 0 }
-    : { epfEe: up(wage * 0.11), epfEr: up(wage * (wage <= 500000 ? 0.13 : 0.12)), socsoEe: Math.round(cap * 0.005), socsoEr: Math.round(cap * 0.0175), eisEe: Math.round(cap * 0.002), eisEr: Math.round(cap * 0.002) };
+// Malaysian statutory payroll, in cents
+// EPF (Third Schedule): wage = basic + allowances, no overtime; RM20 bands to RM5,000, RM100 bands to RM20,000, exact above;
+// worked on the band's top, rounded up to the ringgit. Below 60: 11% / 13% (12% above RM5,000). 60 and above: 0% / 4%
+// SOCSO (First Category 1.75% / 0.5%; 60 and above: Second Category, employer 1.25% only) and EIS (0.2% / 0.2%, none from 60):
+// wage includes overtime, RM100 bands worked on the band's middle, capped at RM6,000, rounded up to 5 sen
+// shortcut: wages under RM200 and foreign workers use other table rows; type those amounts by hand
+const up5 = c => Math.ceil(Math.round(c * 1000) / 1000 / 5) * 5, upRM = c => Math.ceil(Math.round(c * 1000) / 1000 / 100) * 100;
+function payCalc(epfWage, socsoWage, over60) {
+  const top = epfWage <= 1000 ? 0 : epfWage <= 500000 ? Math.ceil(epfWage / 2000) * 2000 : epfWage <= 2000000 ? Math.ceil(epfWage / 10000) * 10000 : epfWage;
+  const mid = socsoWage > 0 ? Math.min(Math.ceil(socsoWage / 10000) * 10000, 600000) - 5000 : 0;
+  return over60 ? { epfEe: 0, epfEr: upRM(top * 0.04), socsoEe: 0, socsoEr: up5(mid * 0.0125), eisEe: 0, eisEr: 0 }
+    : { epfEe: upRM(top * 0.11), epfEr: upRM(top * (epfWage <= 500000 ? 0.13 : 0.12)), socsoEe: up5(mid * 0.005), socsoEr: up5(mid * 0.0175), eisEe: up5(mid * 0.002), eisEr: up5(mid * 0.002) };
 }
-// monthly tax (PCB) estimate: year's pay − RM 9,000 self relief − EPF up to RM 4,000, RM 400 rebate up to RM 35k; single, no other reliefs
-function pcbEstimate(wage, epfEe) {
-  const ci = Math.max(0, wage * 12 - 900000 - Math.min(epfEe * 12, 400000)); let t = taxIndividual(ci); if (ci <= 3500000) t = Math.max(0, t - 40000);
-  return Math.round(t / 12 / 5) * 5;
+// LHDN PCB / MTD, computerised method: PCB = [(P − M) × R + B − (Z + X)] / (n + 1)
+// y1 = this month's pay (basic + allowances + overtime), k1 = this month's EPF, ytd = earlier months this year { y, k (EPF), x (PCB) }
+// cat 1 single, 2 married with a spouse not working, 3 married with a working spouse (or divorced / widowed); D RM9,000, S RM4,000, Q RM2,000 a child; EPF relief to RM4,000
+// shortcut: no zakat, other reliefs (TP1) or bonus formula; result rounded up to 5 sen, nothing under RM10
+const MTD = [[500000, 2000000, 1, -40000, -80000], [2000000, 3500000, 3, -25000, -65000], [3500000, 5000000, 6, 60000], [5000000, 7000000, 11, 150000], [7000000, 10000000, 19, 370000],
+  [10000000, 40000000, 25, 940000], [40000000, 60000000, 26, 8440000], [60000000, 200000000, 28, 13640000], [200000000, Infinity, 30, 52840000]];
+function pcbMtd({ y1, k1, month, ytd = {}, cat = 1, children = 0 }) {
+  const n = 12 - month, y = ytd.y || 0, k = Math.min(ytd.k || 0, 400000), x = ytd.x || 0;
+  const k1c = Math.min(k1, Math.max(0, 400000 - k)), k2 = n ? Math.min(k1c, Math.max(0, 400000 - k - k1c) / n) : 0;
+  const P = (y - k) + (y1 - k1c) + (y1 - k2) * n - 900000 - (+cat === 2 ? 400000 : 0) - 200000 * (+children || 0);
+  const row = MTD.find(([lo, hi]) => P > lo && P <= hi); if (!row) return 0;
+  const B = +cat === 2 && row[4] != null ? row[4] : row[3], pcb = ((P - row[0]) * row[2] / 100 + B - x) / (n + 1);
+  return pcb < 1000 ? 0 : up5(pcb);
 }
 // Sdn Bhd that is an SME (paid-up capital RM 2.5m or less, sales RM 50m or less): 15% on the first RM 150k, 17% to RM 600k, 24% above
 const taxSme = c => Math.round(Math.min(Math.max(c, 0), 15000000) * 0.15 + Math.max(0, Math.min(c, 60000000) - 15000000) * 0.17 + Math.max(0, c - 60000000) * 0.24);
@@ -1259,7 +1274,7 @@ function viewPayroll() {
   <div class="bento"><section class="card"><h2>Net pay this month</h2><div class="mid">${money(fromCents(L.reduce((a, p) => a + slipNet(p), 0)))}</div><p class="muted" style="font-size:13px">${L.length} payslip${L.length === 1 ? '' : 's'} · ${L.filter(p => p.paidDate).length} paid</p>
     <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">${active.some(e => !L.some(p => p.employeeId === e.id)) ? '<button class="btn primary" data-act="payrun">Make payslips</button>' : ''}<button class="btn" data-act="emp">+ Staff</button></div></section>
   <section class="card"><h2>Pay by the 15th of next month</h2>${all ? `<ul class="list" style="font-size:14px"><li><span class="grow">KWSP (EPF)</span><b>${money(fromCents(st.epf))}</b></li><li><span class="grow">PERKESO (SOCSO + EIS)</span><b>${money(fromCents(st.socso + st.eis))}</b></li><li><span class="grow">LHDN (PCB)</span><b>${money(fromCents(st.pcb))}</b></li></ul>
-    ${paidTx ? `<span class="pill p-lime">Recorded ${esc(paidTx.date)}</span>` : '<button class="btn" data-act="paystat">Record this payment</button>'}` : '<p class="muted">Nothing yet.</p>'}<p class="muted" style="font-size:12px">Estimates. Check KWSP, PERKESO and the LHDN PCB calculator before paying.</p></section>
+    ${paidTx ? `<span class="pill p-lime">Recorded ${esc(paidTx.date)}</span>` : '<button class="btn" data-act="paystat">Record this payment</button>'}` : '<p class="muted">Nothing yet.</p>'}<p class="muted" style="font-size:12px">From the KWSP and PERKESO tables and LHDN's PCB formula. Check against their calculators before paying.</p></section>
   <section class="card span2"><h2>Payslips</h2>${L.length ? `<ul class="list">${L.map(p => `<li><button class="item" data-act="slip" data-id="${p.id}"><span class="grow"><b>${esc((S.rows.Employees.get(p.employeeId) || {}).name || '?')}</b><br><span class="muted" style="font-size:13px">Gross ${money(fromCents(c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime')))}</span></span><span style="text-align:right"><b>${money(fromCents(slipNet(p)))}</b><br>${p.paidDate ? '<span class="pill p-lime">Paid</span>' : '<span class="pill p-grey">Not paid</span>'}</span></button></li>`).join('')}</ul>` : '<p class="empty">No payslips this month.</p>'}</section>
   <section class="card span2"><h2>Staff</h2>${E.length ? `<ul class="list">${E.map(e => `<li><button class="item" data-act="emp" data-id="${e.id}"><span class="grow"><b>${esc(e.name)}</b><br><span class="muted" style="font-size:13px">${esc(e.position || '')}${e.endDate ? ' · left ' + esc(e.endDate) : ''}</span></span>${money(e.salary)}</button></li>`).join('')}</ul>` : '<p class="empty">No staff yet.</p>'}</section></div>`;
 }
@@ -1268,37 +1283,47 @@ function empForm(id) {
   openDlg(`<form id="empform"><h3 id="dlgtitle">${id ? 'Edit staff' : 'New staff'}</h3>${f('name', 'Name', 'text', 'required')}${f('position', 'Job')}${f('salary', 'Basic salary a month (RM)', 'text', 'inputmode="decimal" required')}
     <div class="row" style="gap:8px"><span class="grow">${f('startDate', 'Started', 'date')}</span><span class="grow">${f('endDate', 'Left', 'date')}</span></div>
     ${f('phone', 'Phone (for WhatsApp)', 'tel')}${f('icNo', 'IC no.')}${f('bankAccount', 'Bank account')}${f('epfNo', 'EPF no.')}${f('socsoNo', 'SOCSO no.')}${f('taxNo', 'Tax no.')}
-    <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="over60" style="width:22px;min-height:22px" ${e.over60 === 'true' ? 'checked' : ''}> Aged 60 or more</label>${f('note', 'Note')}
+    <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="over60" style="width:22px;min-height:22px" ${e.over60 === 'true' ? 'checked' : ''}> Aged 60 or more</label>
+    <label for="e-cat">Tax category (for PCB)</label><select id="e-cat" name="taxCategory">${[['1', 'Single'], ['2', 'Married, spouse not working'], ['3', 'Married, spouse working / divorced / widowed']].map(([v, l]) => `<option value="${v}" ${String(e.taxCategory || '1') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    ${f('children', 'Children (for PCB relief)', 'text', 'inputmode="numeric"')}${f('note', 'Note')}
     <input type="hidden" name="id" value="${esc(id || '')}"><div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delemp">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
 async function saveEmp(form) {
   const d = Object.fromEntries(new FormData(form)), sal = num(d.salary); if (!(sal > 0)) return toast('Type the salary');
   const keep = ['name', 'position', 'phone', 'startDate', 'endDate', 'icNo', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'note'].reduce((o, k) => (o[k] = d[k].trim(), o), {});
-  await save('Employees', Object.assign({}, S.rows.Employees.get(d.id) || {}, keep, { salary: fromCents(toCents(sal)), over60: d.over60 ? 'true' : 'false' }));
+  await save('Employees', Object.assign({}, S.rows.Employees.get(d.id) || {}, keep, { salary: fromCents(toCents(sal)), over60: d.over60 ? 'true' : 'false', taxCategory: d.taxCategory || '1', children: Math.max(0, Math.floor(num(d.children))) || '' }));
   dlg.close(); toast('Saved'); render();
 }
-const slipFigures = (e, basic, allowance) => { const w = toCents(basic) + toCents(allowance), c = payCalc(w, e.over60 === 'true'), o = {}; Object.keys(c).forEach(k => { o[k] = fromCents(c[k]); }); o.pcb = fromCents(pcbEstimate(w, c.epfEe)); return o; };
+// this year's earlier payslips of one staff member, for PCB and the year-to-date lines
+const slipYtd = (empId, month) => alive('Payslips').filter(p => p.employeeId === empId && p.month < month && p.month.slice(0, 4) === month.slice(0, 4))
+  .reduce((a, p) => ({ y: a.y + c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime'), k: a.k + c$(p, 'epfEe'), x: a.x + c$(p, 'pcb'), socso: a.socso + c$(p, 'socsoEe'), eis: a.eis + c$(p, 'eisEe') }), { y: 0, k: 0, x: 0, socso: 0, eis: 0 });
+const slipFigures = (e, month, basic, allowance, overtime) => {
+  const ew = toCents(basic) + toCents(allowance), c = payCalc(ew, ew + toCents(overtime), e.over60 === 'true'), o = {}; Object.keys(c).forEach(k => { o[k] = fromCents(c[k]); });
+  o.pcb = fromCents(pcbMtd({ y1: ew + toCents(overtime), k1: c.epfEe, month: +month.slice(5, 7), ytd: slipYtd(e.id, month), cat: e.taxCategory || 1, children: e.children }));
+  return o;
+};
 async function payRun() {
   const m = S.payMonth || monthOf(todayMY()), L = slips(m), E = staff().filter(e => (!e.startDate || e.startDate <= m + '-31') && (!e.endDate || e.endDate >= m + '-01') && !L.some(p => p.employeeId === e.id));
-  for (const e of E) { const p = Object.assign({ employeeId: e.id, month: m, basic: e.salary, allowance: 0, overtime: 0, deduction: 0 }, slipFigures(e, e.salary, 0)); p.net = fromCents(slipNet(p)); await save('Payslips', p); }
+  for (const e of E) { const p = Object.assign({ employeeId: e.id, month: m, basic: e.salary, allowance: 0, overtime: 0, deduction: 0 }, slipFigures(e, m, e.salary, 0, 0)); p.net = fromCents(slipNet(p)); await save('Payslips', p); }
   toast(E.length + ' payslip' + (E.length === 1 ? '' : 's') + ' made: check them');
 }
 function slipForm(id) {
   const p = S.rows.Payslips.get(id), e = S.rows.Employees.get(p.employeeId) || {};
   openDlg(`<form id="slipform"><h3 id="dlgtitle">${esc(e.name || '')} · ${esc(p.month)}</h3>${p.paidDate ? `<p class="muted">Paid ${esc(p.paidDate)}. Changes here do not change that expense.</p>` : ''}
     <div class="row" style="gap:8px;flex-wrap:wrap">${PAYC.map(([k, l]) => `<span style="flex:1 1 45%"><label for="p-${k}">${l}</label><input id="p-${k}" name="${k}" inputmode="decimal" value="${toCents(p[k]) / 100}"></span>`).join('')}</div>
-    <p class="muted" style="font-size:13px">EPF, SOCSO, EIS and PCB are estimates; type the official amounts if they differ. Overtime is left out of the estimates.</p>
+    <label for="p-oth">Overtime hours (shown on the payslip)</label><input id="p-oth" name="otHours" inputmode="decimal" value="${esc(p.otHours || '')}">
+    <p class="muted" style="font-size:13px">“Work out again” uses the KWSP and PERKESO tables and LHDN's PCB formula (with this year's earlier payslips). Overtime counts for SOCSO, EIS and PCB, not EPF. Check against the official calculators and type the right amount if one differs.</p>
     <p class="row spread" style="font-size:18px"><b>Net pay</b><b id="p-net">${money(fromCents(slipNet(p)))}</b></p>
     <input type="hidden" name="id" value="${esc(id)}">
     <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button type="button" class="btn danger" data-act="delslip">Delete</button><button type="button" class="btn" data-act="recalc">Work out again</button><button type="button" class="btn" data-act="slippdf" data-id="${id}">PDF / send</button><button type="button" class="btn" data-act="printslip" data-id="${id}">Print</button><span class="grow"></span>${p.paidDate ? '' : '<button type="button" class="btn" data-act="payslip" data-id="' + id + '">Pay</button>'}<button class="btn primary">Save</button></div></form>`);
   const f = $('#slipform'), upd = () => { $('#p-net').innerHTML = money(fromCents(slipNet(Object.fromEntries(new FormData(f))))); }; f.addEventListener('input', upd);
 }
 function slipRecalc(b) {
-  const f = b.closest('form'), p = S.rows.Payslips.get(f.elements.id.value), e = S.rows.Employees.get(p.employeeId) || {}, o = slipFigures(e, num(f.elements.basic.value), num(f.elements.allowance.value));
+  const f = b.closest('form'), p = S.rows.Payslips.get(f.elements.id.value), e = S.rows.Employees.get(p.employeeId) || {}, o = slipFigures(e, p.month, num(f.elements.basic.value), num(f.elements.allowance.value), num(f.elements.overtime.value));
   Object.keys(o).forEach(k => { f.elements[k].value = toCents(o[k]) / 100; }); f.dispatchEvent(new Event('input'));
 }
 async function saveSlip(form, quiet) {
-  const d = Object.fromEntries(new FormData(form)), p = Object.assign({}, S.rows.Payslips.get(d.id)); PAYC.forEach(([k]) => { p[k] = fromCents(toCents(num(d[k]))); }); p.net = fromCents(slipNet(p));
+  const d = Object.fromEntries(new FormData(form)), p = Object.assign({}, S.rows.Payslips.get(d.id)); PAYC.forEach(([k]) => { p[k] = fromCents(toCents(num(d[k]))); }); p.otHours = d.otHours === '' ? '' : num(d.otHours); p.net = fromCents(slipNet(p));
   if (slipNet(p) < 0) return toast('Net pay is below zero');
   const r = await save('Payslips', p); if (!quiet) { dlg.close(); toast('Saved'); render(); } return r;
 }
@@ -1341,12 +1366,13 @@ function printSlip(id) {
   const p = S.rows.Payslips.get(id), e = S.rows.Employees.get(p.employeeId) || {}, s = S.settings, r = (l, k) => `<tr><td>${l}</td><td style="text-align:right">${fmt(fromCents(c$(p, k)))}</td></tr>`;
   const w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print');
   w.document.write(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Payslip ${esc(e.name || '')} ${esc(p.month)}</title><style>body{font:14px system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#111}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px solid #ddd}h3{margin:18px 0 4px}.t td{font-weight:700;border-bottom:2px solid #111}</style>
-    ${s.logoThumb ? `<img src="${attr(s.logoThumb)}" alt="" style="max-height:56px">` : ''}<h2 style="margin:4px 0">${esc(s.businessName || '')}</h2><div>${esc(s.ssmNo || '')}</div><h1 style="font-size:20px">PAYSLIP · ${esc(p.month)}</h1>
+    ${s.logoThumb ? `<img src="${attr(s.logoThumb)}" alt="" style="max-height:56px">` : ''}<h2 style="margin:4px 0">${esc(s.businessName || '')}</h2><div>${esc(s.ssmNo || '')}</div><h1 style="font-size:20px">PAYSLIP · ${esc(p.month)}</h1><div>Pay period ${esc(p.month)}-01 to ${esc(periodOf('month', p.month + '-01').to)}${p.paidDate ? ' · paid ' + esc(p.paidDate) : ''}</div>
     <p><b>${esc(e.name || '')}</b>${e.position ? ' · ' + esc(e.position) : ''}<br>IC ${esc(e.icNo || '-')} · EPF ${esc(e.epfNo || '-')} · SOCSO ${esc(e.socsoNo || '-')} · Tax ${esc(e.taxNo || '-')}</p>
-    <h3>Earnings</h3><table>${r('Basic', 'basic')}${r('Allowances', 'allowance')}${r('Overtime', 'overtime')}</table>
+    <h3>Earnings</h3><table>${r('Basic', 'basic')}${r('Allowances', 'allowance')}${r('Overtime' + (p.otHours ? ' (' + esc(p.otHours) + ' h)' : ''), 'overtime')}</table>
     <h3>Deductions</h3><table>${r('EPF', 'epfEe')}${r('SOCSO', 'socsoEe')}${r('EIS', 'eisEe')}${r('PCB / MTD', 'pcb')}${r('Other', 'deduction')}</table>
     <table style="margin-top:12px" class="t"><tr><td>NET PAY</td><td style="text-align:right">${fmt(fromCents(slipNet(p)))}</td></tr></table>
-    <h3>Employer pays</h3><table>${r('EPF', 'epfEr')}${r('SOCSO', 'socsoEr')}${r('EIS', 'eisEr')}</table>${p.paidDate ? `<p>Paid ${esc(p.paidDate)}${e.bankAccount ? ' to ' + esc(e.bankAccount) : ''}</p>` : ''}<script>onload=()=>print()<\/script>`);
+    <h3>Employer pays</h3><table>${r('EPF', 'epfEr')}${r('SOCSO', 'socsoEr')}${r('EIS', 'eisEr')}</table>
+    <h3>Year to date</h3><table>${(Y => [['Gross pay', Y.y], ['EPF', Y.k], ['SOCSO', Y.socso], ['EIS', Y.eis], ['PCB', Y.x]].map(([l, v]) => `<tr><td>${l}</td><td style="text-align:right">${fmt(fromCents(v))}</td></tr>`).join(''))(slipYtd(p.employeeId, p.month + '~'))   /* '~' sorts after the month, so this month is included */}</table>${p.paidDate ? `<p>Paid ${esc(p.paidDate)}${e.bankAccount ? ' to ' + esc(e.bankAccount) : ''}</p>` : ''}<script>onload=()=>print()<\/script>`);
   w.document.close();
 }
 

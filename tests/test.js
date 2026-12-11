@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt,guessCat,projectTotals,stockLevels,workValue,payCalc,pcbEstimate})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt,guessCat,projectTotals,stockLevels,workValue,payCalc,pcbMtd})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
@@ -117,10 +117,18 @@ assert.ok(plm.impair > pl.impair, 'MFRS adds expected credit loss on overdue inv
   assert.deepStrictEqual(J(A.stockLevels(K)), { a: { qty: 15, avg: 300, value: 4500 } }, 'stock: 10 + 10 − 1 − 6 sold + 2 returned; draft ignored; avg cost RM 3');
   assert.strictEqual(A.stockLevels(K, '2026-02-15').a.qty, 19, 'stock as at a date'); }
 assert.deepStrictEqual([A.workValue({ type: 'time', hours: 1.5, rate: 80 }), A.workValue({ type: 'trip', km: 42.5, rate: 0.6 }), A.workValue({ type: 'trip', hours: 3, rate: 1 })], [12000, 2550, 0], 'time and mileage value');
-assert.deepStrictEqual(J(A.payCalc(300000)), { epfEe: 33000, epfEr: 39000, socsoEe: 1500, socsoEr: 5250, eisEe: 600, eisEr: 600 }, 'payroll RM 3,000');
-assert.deepStrictEqual([A.payCalc(800000).epfEr, A.payCalc(800000).socsoEe, A.payCalc(800000).eisEr, A.payCalc(123456).epfEe], [96000, 3000, 1200, 13600], '12% above RM 5k, SOCSO/EIS capped at RM 6k, EPF rounded up');
-assert.deepStrictEqual(J(A.payCalc(300000, true)), { epfEe: 0, epfEr: 12000, socsoEe: 0, socsoEr: 3750, eisEe: 0, eisEr: 0 }, 'aged 60+');
-assert.deepStrictEqual([A.pcbEstimate(300000, 33000), A.pcbEstimate(800000, 88000)], [0, 51415], 'PCB: none at RM 3k (rebate), RM 514.15 at RM 8k (RM 6,170 a year)');
+{ const P = (e, s, o) => J(A.payCalc(e * 100, (s == null ? e : s) * 100, o));
+  assert.deepStrictEqual(P(3000), { epfEe: 33000, epfEr: 39000, socsoEe: 1475, socsoEr: 5165, eisEe: 590, eisEr: 590 }, 'RM 3,000: EPF band 2,980.01-3,000; SOCSO band 2,900.01-3,000');
+  assert.deepStrictEqual(P(3001), { epfEe: 33300, epfEr: 39300, socsoEe: 1525, socsoEr: 5340, eisEe: 610, eisEr: 610 }, 'RM 3,001: next bands');
+  assert.deepStrictEqual(P(8000), { epfEe: 88000, epfEr: 96000, socsoEe: 2975, socsoEr: 10415, eisEe: 1190, eisEr: 1190 }, 'RM 8,000: employer 12%, SOCSO/EIS at the RM 6,000 cap');
+  assert.deepStrictEqual([P(5000).epfEr, P(5000.5).epfEe, P(5000.5).epfEr, P(25000.5).epfEe, P(25000.5).epfEr], [65000, 56100, 61200, 275100, 300100], 'EPF RM100 bands above RM5k, exact above RM20k');
+  assert.deepStrictEqual(P(3000, 3300), Object.assign(P(3000), { socsoEe: 1625, socsoEr: 5690, eisEe: 650, eisEr: 650 }), 'overtime counts for SOCSO and EIS only');
+  assert.deepStrictEqual(P(3000, 3000, true), { epfEe: 0, epfEr: 12000, socsoEe: 0, socsoEr: 3690, eisEe: 0, eisEr: 0 }, 'aged 60+'); }
+assert.strictEqual(A.pcbMtd({ y1: 300000, k1: 33000, month: 1 }), 0, 'PCB none at RM 3k (rebate)');
+assert.strictEqual(A.pcbMtd({ y1: 800000, k1: 88000, month: 1 }), 51420, 'PCB RM 8k in January: RM 6,170 a year / 12, up to 5 sen');
+assert.strictEqual(A.pcbMtd({ y1: 800000, k1: 88000, month: 12, ytd: { y: 8800000, k: 968000, x: 11 * 51420 } }), 51380, 'December trues up the year');
+assert.strictEqual(A.pcbMtd({ y1: 500000, k1: 55000, month: 1, cat: 2, children: 2 }), 7000, 'spouse not working + 2 children');
+assert.strictEqual(A.pcbMtd({ y1: 320000, k1: 35200, month: 6 }), 0, 'low pay: no PCB');
 const ps = A.partnerSplit(D, '2026-01-01', '2026-03-31', 'mpers'), pq = A.position(D, '2026-03-31', 'mpers');
 assert.strictEqual(ps.reduce((s, p) => s + p.closing, 0), pq.equity, 'partner capital adds up to equity');
 assert.deepStrictEqual([ps[0].drawings, ps[1].capitalIn], [70000, 200000]);
