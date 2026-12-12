@@ -799,9 +799,10 @@ function setup() {
   const cats = ss.getSheetByName('Categories');
   if (cats.getLastRow() < 2) {
     const now = new Date().toISOString(), me = Session.getEffectiveUser().getEmail();
-    const seed = [['Sales', 'income', 'other'], ['Other income', 'income', 'other'], ['Stock & materials', 'expense', 'costOfSales'], ['Packaging', 'expense', 'costOfSales'],
-      ['Delivery & postage', 'expense', 'costOfSales'], ['Rent', 'expense', 'opex'], ['Utilities', 'expense', 'opex'], ['Phone & internet', 'expense', 'opex'],
-      ['Advertising', 'expense', 'opex'], ['Software & apps', 'expense', 'opex'], ['Transport & fuel', 'expense', 'opex'], ['Bank fees', 'expense', 'opex'], ['Other expenses', 'expense', 'other']];
+    // groups follow the profit-or-loss lines of MFRS 101 / MPERS Section 5; Settings → Categories → + Standard adds the rest
+    const seed = [['Sales', 'income', 'revenue'], ['Other income', 'income', 'otherIncome'], ['Stock & materials', 'expense', 'costOfSales'], ['Packaging', 'expense', 'costOfSales'],
+      ['Delivery & postage', 'expense', 'selling'], ['Advertising', 'expense', 'selling'], ['Salaries & wages', 'expense', 'admin'], ['Rent', 'expense', 'admin'], ['Utilities', 'expense', 'admin'],
+      ['Phone & internet', 'expense', 'admin'], ['Software & apps', 'expense', 'admin'], ['Transport & fuel', 'expense', 'admin'], ['Bank fees', 'expense', 'admin'], ['Loan interest', 'expense', 'finance'], ['Other expenses', 'expense', 'other']];
     seed.forEach(s => cats.appendRow(cols('Categories').map(k => ({ id: Utilities.getUuid(), createdAt: now, createdBy: me, updatedAt: now, updatedBy: me, status: 'approved', syncedAt: now, name: s[0], kind: s[1], group: s[2] })[k] || '')));
   }
   const st = ss.getSheetByName('Settings');

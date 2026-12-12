@@ -93,6 +93,10 @@ for (const fw of ['mpers', 'mfrs']) { const cf = A.cashFlow(D, '2026-01-01', '20
 const pl = A.profitLoss(D, '2026-01-01', '2026-03-31', 'mpers');
 assert.deepStrictEqual([pl.revenue, pl.cos, pl.otherIncome, pl.finance, pl.tax, pl.impair, pl.dep], [605000, 200000, 1250, 8000, 10000, 80000, 30000 + 20000], 'P&L lines (cents)');
 assert.strictEqual(pl.disposal, 90000 - (120000 - 30000), 'disposal at book value: no gain');
+assert.strictEqual(pl.fn.selling + pl.fn.admin + pl.fn.opex + pl.fn.other, pl.opexTotal, 'expenses by function add up to the same total as by nature');
+{ const G = JSON.parse(JSON.stringify(D)); G.cats.rent.group = 'admin'; G.cats.oth.group = 'revenue';
+  const g = A.profitLoss(G, '2026-01-01', '2026-03-31', 'mpers');
+  assert.deepStrictEqual([g.fn.admin - pl.fn.admin, pl.fn.opex - g.fn.opex, g.revenue - pl.revenue, pl.otherIncome - g.otherIncome, g.pbt], [pl.opex.Rent, pl.opex.Rent, pl.otherIncome, pl.otherIncome, pl.pbt], 'regrouping moves lines, not profit'); }
 const plm = A.profitLoss(D, '2026-01-01', '2026-03-31', 'mfrs'), rows = A.leaseRows(D.leases[0]).rows.slice(0, 2);
 assert.strictEqual(plm.opex.Rent - pl.opex.Rent, -200000, 'MFRS: lease payments leave rent');
 assert.strictEqual(plm.finance - pl.finance, rows[0].interest + rows[1].interest, 'MFRS: lease interest is a finance cost');

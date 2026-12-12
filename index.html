@@ -304,12 +304,15 @@ function provisionAt(D, d, fw) {
   const rates = String(D.eclRates || '0,1,5,20,50').split(',').map(Number);
   return owedAt(D, d).ar.filter(x => x.bal > 0).reduce((s, x) => s + (String(x.doc.doubtful) === 'true' ? x.bal : fw === 'mfrs' ? Math.round(x.bal * (rates[bucketOf(x.late)] || 0) / 100) : 0), 0);
 }
+// income counts as revenue when its group says so, or (older categories with no group) when it has no category or is called Sales
+const isRevenueCat = (c, id) => c.group === 'revenue' || (c.group !== 'otherIncome' && (!id || /^sales$/i.test(c.name || '')));
 function profitLoss(D, from, to, fw) {
-  const inP = d => d >= from && d <= to, C = id => D.cats[id] || {}, o = { revenue: 0, cos: 0, otherIncome: 0, opex: {}, dep: 0, impair: 0, finance: 0, tax: 0, disposal: 0 };
-  const exp = (catId, c) => { const g = C(catId).group; if (g === 'costOfSales') o.cos += c; else if (g === 'finance') o.finance += c; else if (g === 'tax') o.tax += c; else { const n = C(catId).name || 'Other expenses'; o.opex[n] = (o.opex[n] || 0) + c; } };
+  const inP = d => d >= from && d <= to, C = id => D.cats[id] || {}, o = { revenue: 0, cos: 0, otherIncome: 0, opex: {}, fn: { selling: 0, admin: 0, opex: 0, other: 0 }, dep: 0, impair: 0, finance: 0, tax: 0, disposal: 0 };
+  // by function (MFRS 101 / MPERS 5): selling, administrative, other operating, other; o.opex keeps the same costs by category for the nature note
+  const exp = (catId, c) => { const g = C(catId).group; if (g === 'costOfSales') o.cos += c; else if (g === 'finance') o.finance += c; else if (g === 'tax') o.tax += c; else { const n = C(catId).name || 'Other expenses'; o.opex[n] = (o.opex[n] || 0) + c; o.fn[o.fn[g] != null ? g : 'opex'] += c; } };
   D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).forEach(i => o.revenue += sgn(i) * toCents(i.total));
   D.txs.filter(t => live(t) && inP(t.date)).forEach(t => {
-    if (t.kind === 'income' && !t.invoiceId) { if (!t.categoryId || /^sales$/i.test(C(t.categoryId).name || '')) o.revenue += toCents(t.amount); else o.otherIncome += toCents(t.amount); }
+    if (t.kind === 'income' && !t.invoiceId) { if (isRevenueCat(C(t.categoryId), t.categoryId)) o.revenue += toCents(t.amount); else o.otherIncome += toCents(t.amount); }
     if (t.kind === 'expense' && !t.billId) exp(t.categoryId, toCents(t.amount));
   });
   D.bills.filter(b => live(b) && b.docStatus !== 'void' && inP(b.billDate)).forEach(b => exp(b.categoryId, toCents(b.total)));
@@ -377,7 +380,7 @@ function cashFlow(D, from, to, fw) {
   const o = { customers: 0, otherIn: 0, suppliers: 0, interest: 0, tax: 0, cards: 0, assetBuy: 0, assetSell: 0, capital: 0, drawings: 0, loans: 0, lease: 0 };
   D.txs.filter(t => live(t) && t.date >= from && t.date <= to).forEach(t => {
     const e = [...cash].reduce((s, id) => s + effect(t, id), 0); if (!e) return;
-    const k = t.kind === 'refund' ? 'customers' : t.kind === 'income' ? (t.invoiceId || !t.categoryId || /^sales$/i.test(C(t.categoryId).name || '') ? 'customers' : 'otherIn')
+    const k = t.kind === 'refund' ? 'customers' : t.kind === 'income' ? (t.invoiceId || isRevenueCat(C(t.categoryId), t.categoryId) ? 'customers' : 'otherIn')
       : t.kind === 'expense' ? (C(t.categoryId).group === 'finance' ? 'interest' : C(t.categoryId).group === 'tax' ? 'tax' : 'suppliers')
       : t.kind === 'assetBuy' ? 'assetBuy' : t.kind === 'assetSell' ? 'assetSell' : t.kind === 'ownerCapital' ? 'capital' : t.kind === 'ownerDraw' ? 'drawings'
       : type(cash.has(t.accountId) ? t.toAccountId : t.accountId) === 'loan' ? 'loans' : 'cards';
@@ -896,7 +899,7 @@ function viewSettings() {
   <section class="card"><h2>Shared with</h2><ul class="list">${S.members.map(m => `<li>${av(m.email)}<span class="grow">${esc(m.name)}<br><span class="muted" style="font-size:13px">${esc(m.email)}</span></span><span class="pill ${m.role === 'owner' ? 'p-lime' : 'p-lav'}">${m.role}</span></li>`).join('') || '<li class="muted">Members show after the first sync.</li>'}</ul>
     <p class="muted" style="font-size:13px">To invite: add a row to the Members tab of the Sheet.</p></section>
   <section class="card"><div class="row spread"><h2>Accounts</h2><button class="btn" data-act="acct">+ Add</button></div><ul class="list">${A.map(a => `<li><button class="item" data-acct="${a.id}"><span class="grow"><b>${esc(a.name)}</b><br><span class="muted" style="font-size:13px">${esc(a.type)}</span></span>${money(balance(a, txs()))}</button></li>`).join('') || '<li class="muted">No accounts yet.</li>'}</ul></section>
-  <section class="card"><div class="row spread"><h2>Categories</h2><button class="btn" data-act="cat">+ Add</button></div>${catGroups(C).map(([title, L]) => `<h3 style="font-size:17px;margin:18px 0 2px">${esc(title)}</h3><ul class="list">${L.map(x => `<li><button class="item" data-cat="${x.id}"><span class="grow">${esc(x.name)}</span></button></li>`).join('')}</ul>`).join('')}</section>
+  <section class="card"><div class="row spread"><h2>Categories</h2><span class="row" style="gap:6px"><button class="btn" data-act="stdcats">+ Standard</button><button class="btn" data-act="cat">+ Add</button></span></div>${catGroups(C).map(([title, L]) => `<h3 style="font-size:17px;margin:18px 0 2px">${esc(title)}</h3><ul class="list">${L.map(x => `<li><button class="item" data-cat="${x.id}"><span class="grow">${esc(x.name)}</span></button></li>`).join('')}</ul>`).join('')}</section>
   <section class="card"><h2>Appearance</h2><div class="chips" role="radiogroup" aria-label="Theme">${['dark', 'light', 'system'].map(x => `<button class="btn ${theme === x ? 'primary' : ''}" role="radio" aria-checked="${theme === x}" data-theme="${x}">${x === 'system' ? 'Follow device' : x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></section>
   <section class="card"><h2>Signed in</h2><p>${esc(S.session.name)}<br><span class="muted">${esc(S.session.email)}${S.me ? ' · ' + S.me.role : ''}</span></p><button class="btn danger" data-act="signout">Sign out</button>
     <p class="muted" style="font-size:12px;margin-top:14px">Tap a chart bar to see its numbers; tap again to open it.</p></section>
@@ -905,11 +908,31 @@ function viewSettings() {
   <section class="card"><h2>Backup</h2><p class="muted" style="font-size:13px">Everything on this phone, as one file. The Google Sheet stays the main copy.</p><button class="btn" data-act="backup">Download backup</button></section>
   </div>`;
 }
-const GROUPS = { costOfSales: 'Cost of sales', opex: 'Operating', other: 'Other' };
+// report groups follow the profit-or-loss lines of MFRS 101 / MPERS Section 5 (expenses by function)
+const GROUPS = { costOfSales: 'Cost of sales', selling: 'Selling & distribution', admin: 'Administrative', opex: 'Other operating expenses', other: 'Other expenses', finance: 'Finance costs', tax: 'Tax & zakat' };
+const IGROUPS = { revenue: 'Revenue', otherIncome: 'Other income' };
+// standard Malaysian categories, added by Settings → Categories → Add standard categories (names already there are skipped)
+const STD_CATS = { costOfSales: ['Stock & materials', 'Packaging', 'Direct labour', 'Subcontractors', 'Carriage inwards & freight', 'Import duties'],
+  selling: ['Advertising', 'Sales commission', 'Delivery & postage', 'Marketplace & payment fees', 'Customer entertainment'],
+  admin: ['Salaries & wages', 'EPF, SOCSO & EIS (employer)', 'Staff welfare', 'Rent', 'Utilities', 'Phone & internet', 'Software & apps', 'Printing & stationery', 'Professional fees', 'Licences & permits', 'Insurance', 'Repairs & maintenance', 'Transport & fuel', 'Travel', 'Bank fees', 'Training'],
+  opex: ['Donations', 'Penalties & fines', 'Bad debts written off'], other: ['Foreign exchange loss', 'Other expenses'],
+  finance: ['Loan interest', 'Hire purchase interest'], tax: ['Income tax', 'Zakat perniagaan'],
+  revenue: ['Sales', 'Service income'], otherIncome: ['Interest income', 'Rental income', 'Grants & subsidies', 'Other income'] };
+const groupsFor = kind => kind === 'income' ? IGROUPS : GROUPS;
+async function addStdCats() {
+  const have = new Map(alive('Categories').map(c => [c.name.trim().toLowerCase(), c])), add = [], move = [];
+  Object.entries(STD_CATS).forEach(([g, names]) => names.forEach(n => { const c = have.get(n.toLowerCase()), kind = IGROUPS[g] ? 'income' : 'expense';
+    if (!c) add.push({ name: n, kind, group: g }); else if (c.kind === kind && c.group !== g && (!c.group || (kind === 'expense' ? c.group === 'opex' : c.group === 'other'))) move.push(Object.assign({}, c, { group: g })); }));
+  if (!add.length && !move.length) return toast('All standard categories are already there');
+  if (!confirm(`Add ${add.length} categor${add.length === 1 ? 'y' : 'ies'}${move.length ? ` and move ${move.length} of yours (${move.map(c => c.name).join(', ')}) into the matching group` : ''}?`)) return;
+  for (const r of add.concat(move)) await save('Categories', r);
+  toast('Categories added'); render();
+}
 // Settings list: one heading per report group (expenses), then Income; categories A–Z under each
 const catGroups = C => {
-  const E = C.filter(x => x.kind === 'expense'), keys = [...new Set(Object.keys(GROUPS).concat(E.map(x => x.group || '')))], by = (L) => L.sort((a, b) => a.name.localeCompare(b.name));
-  return keys.map(k => [GROUPS[k] || (k ? k[0].toUpperCase() + k.slice(1) : 'No group'), by(E.filter(x => (x.group || '') === k))]).concat([['Income', by(C.filter(x => x.kind === 'income'))]]).filter(([, L]) => L.length);
+  const by = L => L.sort((a, b) => a.name.localeCompare(b.name)), part = kind => { const E = C.filter(x => x.kind === kind), G = groupsFor(kind), keys = [...new Set(Object.keys(G).concat(E.map(x => G[x.group] ? x.group : '')))];
+    return keys.map(k => [G[k] || (kind === 'income' ? 'Income' : 'Other operating expenses') + ' (no group set)', by(E.filter(x => (G[x.group] ? x.group : '') === k))]); };
+  return part('expense').concat(part('income')).filter(([, L]) => L.length);
 };
 
 /* ================= dialogs ================= */
@@ -1031,12 +1054,13 @@ function accountForm(id) {
     <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delacc">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div>
     <input type="hidden" name="id" value="${esc(id || '')}"></form>`);
 }
+const groupOpts = (kind, sel) => Object.entries(groupsFor(kind)).map(([v, l]) => `<option value="${v}" ${sel === v ? 'selected' : ''}>${l}</option>`).join('');
 function catForm(id) {
-  const c = id ? S.rows.Categories.get(id) : { kind: 'expense', group: 'opex' };
+  const c = id ? S.rows.Categories.get(id) : { kind: 'expense', group: 'admin' };
   openDlg(`<form id="catform"><h3 id="dlgtitle">${id ? 'Edit category' : 'New category'}</h3>
     <label for="c-name">Name</label><input id="c-name" name="name" required value="${esc(c.name || '')}">
     <label for="c-kind">Kind</label><select id="c-kind" name="kind"><option value="expense" ${c.kind === 'expense' ? 'selected' : ''}>Expense</option><option value="income" ${c.kind === 'income' ? 'selected' : ''}>Income</option></select>
-    <label for="c-group">Report group</label><select id="c-group" name="group">${Object.entries(GROUPS).map(([v, l]) => `<option value="${v}" ${c.group === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    <label for="c-group">Report group (line in the profit or loss statement)</label><select id="c-group" name="group">${groupOpts(c.kind, c.group)}</select>
     <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delcat">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div>
     <input type="hidden" name="id" value="${esc(id || '')}"></form>`);
 }
@@ -1675,6 +1699,7 @@ const ACT = {
   delslip: (_, b) => softDelete('Payslips', b.closest('form').elements.id.value, 'payslip'), printslip: id => printSlip(id), slippdf: (id, b) => slipPdf(id, b.closest('form')), payslip: async (id, b) => { if (await saveSlip(b.closest('form'), true)) salForm(id); }, paystat: () => salForm(),
   paymonth: id => { S.payMonth = addMonths(S.payMonth || monthOf(todayMY()), +id); render(); },
   crop: () => cropStart(), cropno: () => showPreview(), cropok: async () => { await reshape(S.crop); readReceipt(pendingFile); }, turn: () => reshape(null, true), saveimg: () => saveImg(),
+  stdcats: () => addStdCats(),
   stockmove: id => stockForm(id), stockedit: id => stockForm(null, id), delmove: (_, b) => softDelete('StockMoves', b.closest('form').elements.id.value, 'move'),
   worklog: id => workForm(id), wfilter: id => { S.workFilter = id; render(); }, billtime: id => billTime(id), claimtrips: () => claimForm(),
   delwork: (_, b) => softDelete('WorkLogs', b.closest('form').elements.id.value, 'entry'),
@@ -1983,10 +2008,16 @@ function repStatements(fw) {
     R('Total liabilities', o => o.liabilities, 'b'), R('Total equity and liabilities', o => o.equity + o.liabilities, 'b'), ...(a.diff || b.diff ? [R('Unreconciled difference', o => o.diff, 'b')] : [])]);
   const P = (l, f, st) => [l, f(A), f(B), st];
   html += stmt('pl', 'Statement of profit or loss', H, [P('Revenue', o => o.revenue), P('Cost of sales', o => -o.cos), P('Gross profit', o => o.gross, 'b'), P('Other income', o => o.otherIncome),
-    ...(A.disposal || B.disposal ? [P('Gain / (loss) on disposal of assets', o => o.disposal)] : []), ['Operating expenses', , , 'h'],
-    ...top.map(n => P(n, o => -(o.opex[n] || 0), 'i')), ...(rest.length ? [P('Other expenses', o => -rest.reduce((t, n) => t + (o.opex[n] || 0), 0), 'i')] : []),
-    P('Depreciation', o => -o.dep, 'i'), ...(A.impair || B.impair ? [P(mf ? 'Expected credit loss on receivables' : 'Allowance for doubtful debts', o => -o.impair, 'i')] : []),
+    ...(A.disposal || B.disposal ? [P('Gain / (loss) on disposal of assets', o => o.disposal)] : []),
+    ...(A.fn.selling || B.fn.selling ? [P('Selling and distribution costs', o => -o.fn.selling)] : []),
+    P('Administrative expenses', o => -(o.fn.admin + o.dep)),   // depreciation sits in administrative expenses; shown by nature below
+    ...(A.fn.opex || B.fn.opex || A.impair || B.impair ? [P('Other operating expenses', o => -(o.fn.opex + o.impair))] : []), ...(A.fn.other || B.fn.other ? [P('Other expenses', o => -o.fn.other)] : []),
     P('Finance costs', o => -o.finance), P('Profit before tax', o => o.pbt, 'b'), P(sdn ? 'Income tax expense' : 'Tax and zakat', o => -o.tax), P('Profit for the period', o => o.profit, 'b')]);
+  // MFRS 101.104 / MPERS 5.11: with expenses by function, also show them by nature
+  html += stmt('nat', 'Analysis of expenses by nature (part of profit before tax, excluding cost of sales and finance costs)', H, [
+    ...top.map(n => P(n, o => o.opex[n] || 0, 'i')), ...(rest.length ? [P('Others', o => rest.reduce((t, n) => t + (o.opex[n] || 0), 0), 'i')] : []),
+    P('Depreciation', o => o.dep, 'i'), ...(A.impair || B.impair ? [P(mf ? 'Expected credit loss on receivables' : 'Allowance for doubtful debts', o => o.impair, 'i')] : []),
+    P('Total', o => o.opexTotal + o.dep + o.impair, 'b')]);
   const merged = !mf && !capA && !capB;
   const partners = s.businessType === 'partnership' ? partnerSplit(D, p.from, p.to, fw) : [];
   html += stmt('soce', merged ? 'Statement of income and retained earnings' : 'Statement of changes in equity', H, [
@@ -2410,6 +2441,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 'f-cat' || e.target.id === 'b-cat') delete e.target.dataset.auto;
 });
 document.addEventListener('change', async e => {
+  if (e.target.id === 'c-kind') $('#c-group').innerHTML = groupOpts(e.target.value);
   if (e.target.id === 'b-sup') autoCat($('#b-cat'), guessCat([], bills(), '', e.target.value));
   if (e.target.name === 'logofile' && e.target.files[0]) return setLogo(e.target.files[0]);
   if (e.target.name === 'qrfile' && e.target.files[0]) return setLogo(e.target.files[0], 'qr');

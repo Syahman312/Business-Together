@@ -87,6 +87,10 @@ Paste the new `Code.gs`, run `setup()` once (it adds the new columns and the `Wo
 
 After you take or upload a receipt photo (expense or bill), tap **✂️ Crop** and drag the corners (or the box) to cut away the table and background, then **Use this crop**. **↻ Turn** rotates it a quarter turn. **⬇ Save to phone** opens the share sheet on iPhone/Android (choose Save Image) or downloads it on a computer. Only the cropped photo is uploaded to Drive. A receipt already saved has **Download ⬇** next to "View saved receipt". Works offline; no server update needed.
 
+### Categories and report groups (MFRS / MPERS)
+
+Each category belongs to a report group, which is its line in the statement of profit or loss (expenses by function, MFRS 101 / MPERS Section 5): **Cost of sales, Selling & distribution, Administrative, Other operating expenses, Other expenses, Finance costs, Tax & zakat**; income is **Revenue** or **Other income**. Settings → Categories → **+ Standard** adds the usual Malaysian categories under each group and moves the older default ones (that were in "Operating") into the right group; your own categories are left alone. Depreciation is shown in Administrative expenses, and a second table, "Analysis of expenses by nature", lists the same costs per category (MFRS 101.104 / MPERS 5.11). Ask your accountant if a category should sit in a different group.
+
 ### How the reports count
 
 - Only approved, not deleted entries count. Waiting or rejected ones are left out.
