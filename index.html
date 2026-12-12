@@ -896,7 +896,7 @@ function viewSettings() {
   <section class="card"><h2>Shared with</h2><ul class="list">${S.members.map(m => `<li>${av(m.email)}<span class="grow">${esc(m.name)}<br><span class="muted" style="font-size:13px">${esc(m.email)}</span></span><span class="pill ${m.role === 'owner' ? 'p-lime' : 'p-lav'}">${m.role}</span></li>`).join('') || '<li class="muted">Members show after the first sync.</li>'}</ul>
     <p class="muted" style="font-size:13px">To invite: add a row to the Members tab of the Sheet.</p></section>
   <section class="card"><div class="row spread"><h2>Accounts</h2><button class="btn" data-act="acct">+ Add</button></div><ul class="list">${A.map(a => `<li><button class="item" data-acct="${a.id}"><span class="grow"><b>${esc(a.name)}</b><br><span class="muted" style="font-size:13px">${esc(a.type)}</span></span>${money(balance(a, txs()))}</button></li>`).join('') || '<li class="muted">No accounts yet.</li>'}</ul></section>
-  <section class="card"><div class="row spread"><h2>Categories</h2><button class="btn" data-act="cat">+ Add</button></div>${['expense', 'income'].map(k => `<h3 style="font-size:13px;margin:12px 0 0" class="muted">${k === 'expense' ? 'Expenses' : 'Income'}</h3><ul class="list">${C.filter(x => x.kind === k).sort((a, b) => a.name.localeCompare(b.name)).map(x => `<li><button class="item" data-cat="${x.id}"><span class="grow">${esc(x.name)}</span><span class="muted" style="font-size:12px">${esc(GROUPS[x.group] || '')}</span></button></li>`).join('')}</ul>`).join('')}</section>
+  <section class="card"><div class="row spread"><h2>Categories</h2><button class="btn" data-act="cat">+ Add</button></div>${catGroups(C).map(([title, L]) => `<h3 style="font-size:17px;margin:18px 0 2px">${esc(title)}</h3><ul class="list">${L.map(x => `<li><button class="item" data-cat="${x.id}"><span class="grow">${esc(x.name)}</span></button></li>`).join('')}</ul>`).join('')}</section>
   <section class="card"><h2>Appearance</h2><div class="chips" role="radiogroup" aria-label="Theme">${['dark', 'light', 'system'].map(x => `<button class="btn ${theme === x ? 'primary' : ''}" role="radio" aria-checked="${theme === x}" data-theme="${x}">${x === 'system' ? 'Follow device' : x[0].toUpperCase() + x.slice(1)}</button>`).join('')}</div></section>
   <section class="card"><h2>Signed in</h2><p>${esc(S.session.name)}<br><span class="muted">${esc(S.session.email)}${S.me ? ' · ' + S.me.role : ''}</span></p><button class="btn danger" data-act="signout">Sign out</button>
     <p class="muted" style="font-size:12px;margin-top:14px">Tap a chart bar to see its numbers; tap again to open it.</p></section>
@@ -906,6 +906,11 @@ function viewSettings() {
   </div>`;
 }
 const GROUPS = { costOfSales: 'Cost of sales', opex: 'Operating', other: 'Other' };
+// Settings list: one heading per report group (expenses), then Income; categories A–Z under each
+const catGroups = C => {
+  const E = C.filter(x => x.kind === 'expense'), keys = [...new Set(Object.keys(GROUPS).concat(E.map(x => x.group || '')))], by = (L) => L.sort((a, b) => a.name.localeCompare(b.name));
+  return keys.map(k => [GROUPS[k] || (k ? k[0].toUpperCase() + k.slice(1) : 'No group'), by(E.filter(x => (x.group || '') === k))]).concat([['Income', by(C.filter(x => x.kind === 'income'))]]).filter(([, L]) => L.length);
+};
 
 /* ================= dialogs ================= */
 const dlg = $('#dlg');
