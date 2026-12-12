@@ -51,7 +51,10 @@ function doGet(e) {
   const key = PropertiesService.getScriptProperties().getProperty('SUMMARY_KEY');
   if (!key || p.key !== key) return out({ error: 'Wrong key' });
   const ss = book(), cache = {}, L = t => readTable(ss, t, cache).list;
-  return out(summaryOf({ accounts: L('Accounts'), txs: L('Transactions'), invoices: L('Invoices'), bills: L('Bills'), targets: L('Targets'), tables: WRITABLE.map(L) }, Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd')));
+  const named = t => L(t).reduce((o, r) => (o[r.id] = String(r.name || ''), o), {}), st = settings();
+  return out(summaryOf({ accounts: L('Accounts'), txs: L('Transactions'), invoices: L('Invoices'), bills: L('Bills'), targets: L('Targets'), tables: WRITABLE.map(L),
+    recurring: L('Recurring'), closes: L('Closes'), customers: named('Customers'), suppliers: named('Suppliers'),
+    owner: members().find(m => m.role === 'owner' && m.active) || null, taxRate: st.taxRate }, Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd')));
 }
 // the same cash figure as the app's Home: bank and cash accounts, approved live entries only
 function summaryOf(d, today) {
@@ -64,8 +67,35 @@ function summaryOf(d, today) {
     + T.filter(t => t.kind === 'income' && !t.invoiceId && String(t.date).slice(0, 7) === m).reduce((s, t) => s + c(t.amount), 0);
   const goal = d.targets.filter(t => !t.deletedAt && t.type === 'sales' && t.month === m).reduce((s, t) => s + c(t.amount), 0);
   const last = d.tables.reduce((a, list) => list.reduce((b, r) => String(r.syncedAt) > b ? String(r.syncedAt) : b, a), '');
+  // extra numbers for the Dashboard's Business tab (all cents until the end)
+  const day = n => new Date(Date.parse(today + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10), soon = day(7), cut = day(30);
+  const billsOpen = d.bills.filter(b => on(b) && (b.docStatus === 'open' || b.docStatus === 'partPaid')), billOwed = b => c(b.total) - c(b.paid);
+  const billsSoon = billsOpen.filter(b => b.dueDate && b.dueDate <= soon), cust = d.customers || {}, supp = d.suppliers || {};
+  const costs = T.filter(t => t.kind === 'expense' && !t.billId && String(t.date).slice(0, 7) === m).reduce((s, t) => s + c(t.amount), 0)
+    + d.bills.filter(b => on(b) && b.docStatus !== 'void' && b.docStatus !== 'draft' && String(b.billDate).slice(0, 7) === m).reduce((s, b) => s + c(b.total), 0);
+  const ev = open.map(i => ({ date: i.dueDate || today, amt: owed(i) })).concat(billsOpen.map(b => ({ date: b.dueDate || today, amt: -billOwed(b) })));
+  (d.recurring || []).filter(r => !r.deletedAt).forEach(r => { let x = r.nextDate, g = 0; while (x && x <= day(90) && (!r.endDate || x <= r.endDate) && g++ < 400) { if (x >= today) ev.push({ date: x, amt: (r.kind === 'income' ? 1 : -1) * c(r.amount) }); x = addPeriod(x, r.frequency, +r.anchorDay); } });
+  const at = n => ev.filter(e => (e.date < today ? today : e.date) <= day(n)).reduce((s, e) => s + e.amt, cash);
+  const due = open.filter(i => i.dueDate && i.dueDate <= cut).map(i => ({ type: 'invoice', date: i.dueDate, amount: owed(i) / 100, text: String(i.number || 'Invoice') + (cust[i.customerId] ? ' · ' + cust[i.customerId] : '') }))
+    .concat(billsOpen.filter(b => b.dueDate && b.dueDate <= cut).map(b => ({ type: 'bill', date: b.dueDate, amount: billOwed(b) / 100, text: 'Bill' + (supp[b.supplierId] ? ' · ' + supp[b.supplierId] : '') })))
+    .sort((x, y) => x.date < y.date ? -1 : x.date > y.date ? 1 : 0).slice(0, 12);
+  const locked = (d.closes || []).filter(x => !x.deletedAt && x.lockedAt && !(x.unlockedAt && String(x.unlockedAt) > String(x.lockedAt))).map(x => String(x.month)).sort();
+  const prev = (([y, mo]) => mo === 1 ? (y - 1) + '-12' : y + '-' + String(mo - 1).padStart(2, '0'))(m.split('-').map(Number));
+  const own = d.owner, rate = d.taxRate === '' || d.taxRate === undefined || d.taxRate === null ? null : Number(d.taxRate);
+  const reserve = d.accounts.filter(a => on(a) && a.type === 'taxReserve').reduce((s, a) => s + c(a.openingBalance) + T.reduce((x, t) => x + eff(t, a.id), 0), 0);
+  const net = cash + open.reduce((s, i) => s + owed(i), 0) - billsOpen.reduce((s, b) => s + billOwed(b), 0);
+  const mine = t => !own || !t.partyId || String(t.partyId).toLowerCase() === own.email;
   return { cash: cash / 100, toCollect: open.reduce((s, i) => s + owed(i), 0) / 100, overdueCount: late.length, overdueAmount: late.reduce((s, i) => s + owed(i), 0) / 100,
-    pendingApprovals: d.txs.concat(d.bills).filter(r => !r.deletedAt && r.status === 'pending').length, salesGoalPct: goal ? Math.round(sales / goal * 100) : null, lastSync: last };
+    pendingApprovals: d.txs.concat(d.bills).filter(r => !r.deletedAt && r.status === 'pending').length, salesGoalPct: goal ? Math.round(sales / goal * 100) : null, lastSync: last,
+    billsDueCount: billsSoon.length, billsDueAmount: billsSoon.reduce((s, b) => s + billOwed(b), 0) / 100, billsOwed: billsOpen.reduce((s, b) => s + billOwed(b), 0) / 100,
+    month: { month: m, sales: sales / 100, costs: costs / 100, net: (sales - costs) / 100 },
+    forecast: { d30: at(30) / 100, d60: at(60) / 100, d90: at(90) / 100 },
+    tax: { rate: rate, reserve: reserve / 100 },
+    close: { lastLocked: locked.pop() || null, prevMonth: prev },
+    owner: own ? { share: own.share || null, myShare: own.share ? Math.round(net * own.share / 100) / 100 : null,
+      drawingsMonth: T.filter(t => t.kind === 'ownerDraw' && mine(t) && String(t.date).slice(0, 7) === m).reduce((s, t) => s + c(t.amount), 0) / 100,
+      capitalMonth: T.filter(t => t.kind === 'ownerCapital' && mine(t) && String(t.date).slice(0, 7) === m).reduce((s, t) => s + c(t.amount), 0) / 100 } : null,
+    netAssets: net / 100, due: due };
 }
 
 function doPost(e) {
@@ -876,5 +906,14 @@ function testCore() {
   const SU = summaryOf({ accounts: [{ id: 'b', type: 'bank', openingBalance: 100 }, { id: 'l', type: 'loan', openingBalance: -50 }], txs: [{ kind: 'income', amount: 20, accountId: 'b', date: '2026-12-02' }, { kind: 'expense', amount: 5, accountId: 'b', status: 'pending' }, { kind: 'transfer', amount: 10, accountId: 'b', toAccountId: 'l' }],
     invoices: [{ docStatus: 'sent', total: 80, paid: 30, dueDate: '2026-12-01', issueDate: '2026-12-01' }], bills: [], targets: [{ type: 'sales', month: '2026-12', amount: 200 }], tables: [[{ syncedAt: 'z' }]] }, '2026-12-09');
   a(SU.cash === 110 && SU.toCollect === 50 && SU.overdueCount === 1 && SU.pendingApprovals === 1 && SU.salesGoalPct === 50 && SU.lastSync === 'z', 'summary ' + JSON.stringify(SU));
+  const S2 = summaryOf({ accounts: [{ id: 'b', type: 'bank', openingBalance: 1000 }, { id: 'r', type: 'taxReserve', openingBalance: 40 }],
+    txs: [{ kind: 'expense', amount: 100, accountId: 'b', date: '2026-12-03' }, { kind: 'expense', amount: 60, accountId: 'b', date: '2026-12-04', billId: 'B1' }, { kind: 'ownerDraw', amount: 200, accountId: 'b', date: '2026-12-05', partyId: 'me@x.com' }, { kind: 'ownerDraw', amount: 99, accountId: 'b', date: '2026-12-05', partyId: 'p@x.com' }],
+    invoices: [{ docStatus: 'sent', number: 'INV-1', customerId: 'c', total: 300, paid: 0, dueDate: '2026-12-20', issueDate: '2026-12-01' }],
+    bills: [{ id: 'B1', docStatus: 'partPaid', supplierId: 's', total: 160, paid: 60, billDate: '2026-12-02', dueDate: '2026-12-12' }], targets: [], tables: [],
+    recurring: [{ kind: 'expense', amount: 50, frequency: 'monthly', nextDate: '2026-12-25' }], closes: [{ month: '2026-10', lockedAt: 't1' }, { month: '2026-11', lockedAt: 't1', unlockedAt: 't2' }],
+    customers: { c: 'Ali' }, suppliers: { s: 'TNB' }, owner: { email: 'me@x.com', share: 50 }, taxRate: '24' }, '2026-12-09');
+  a(S2.cash === 541 && S2.billsDueCount === 1 && S2.billsDueAmount === 100 && S2.month.costs === 260 && S2.month.sales === 300 && S2.month.net === 40, 'summary month ' + JSON.stringify(S2));
+  a(S2.forecast.d30 === 541 + 300 - 100 - 50 && S2.forecast.d60 === S2.forecast.d30 - 50 && S2.tax.rate === 24 && S2.tax.reserve === 40, 'summary forecast ' + JSON.stringify(S2.forecast));
+  a(S2.close.lastLocked === '2026-10' && S2.close.prevMonth === '2026-11' && S2.owner.drawingsMonth === 200 && S2.owner.myShare === 370.5 && S2.due.length === 2 && S2.due[0].text === 'Bill · TNB', 'summary owner ' + JSON.stringify(S2));
   return 'All core tests passed';
 }
