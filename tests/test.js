@@ -96,6 +96,8 @@ assert.strictEqual(pl.disposal, 90000 - (120000 - 30000), 'disposal at book valu
 assert.strictEqual(pl.fn.selling + pl.fn.admin + pl.fn.opex + pl.fn.other, pl.opexTotal, 'expenses by function add up to the same total as by nature');
 { const G = JSON.parse(JSON.stringify(D)); G.cats.rent.group = 'admin'; G.cats.oth.group = 'revenue';
   const g = A.profitLoss(G, '2026-01-01', '2026-03-31', 'mpers');
+  { const F = JSON.parse(JSON.stringify(D)); F.cats.oth.group = 'financeIncome'; const f = A.profitLoss(F, '2026-01-01', '2026-03-31', 'mpers');
+    assert.deepStrictEqual([f.finIncome, f.otherIncome, f.netFinance, f.pbt], [pl.otherIncome, 0, pl.finance - pl.otherIncome, pl.pbt], 'interest earned nets off finance costs; profit unchanged'); }
   assert.deepStrictEqual([g.fn.admin - pl.fn.admin, pl.fn.opex - g.fn.opex, g.revenue - pl.revenue, pl.otherIncome - g.otherIncome, g.pbt], [pl.opex.Rent, pl.opex.Rent, pl.otherIncome, pl.otherIncome, pl.pbt], 'regrouping moves lines, not profit'); }
 const plm = A.profitLoss(D, '2026-01-01', '2026-03-31', 'mfrs'), rows = A.leaseRows(D.leases[0]).rows.slice(0, 2);
 assert.strictEqual(plm.opex.Rent - pl.opex.Rent, -200000, 'MFRS: lease payments leave rent');

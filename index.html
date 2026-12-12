@@ -305,14 +305,14 @@ function provisionAt(D, d, fw) {
   return owedAt(D, d).ar.filter(x => x.bal > 0).reduce((s, x) => s + (String(x.doc.doubtful) === 'true' ? x.bal : fw === 'mfrs' ? Math.round(x.bal * (rates[bucketOf(x.late)] || 0) / 100) : 0), 0);
 }
 // income counts as revenue when its group says so, or (older categories with no group) when it has no category or is called Sales
-const isRevenueCat = (c, id) => c.group === 'revenue' || (c.group !== 'otherIncome' && (!id || /^sales$/i.test(c.name || '')));
+const isRevenueCat = (c, id) => c.group === 'revenue' || (c.group !== 'otherIncome' && c.group !== 'financeIncome' && (!id || /^sales$/i.test(c.name || '')));
 function profitLoss(D, from, to, fw) {
-  const inP = d => d >= from && d <= to, C = id => D.cats[id] || {}, o = { revenue: 0, cos: 0, otherIncome: 0, opex: {}, fn: { selling: 0, admin: 0, opex: 0, other: 0 }, dep: 0, impair: 0, finance: 0, tax: 0, disposal: 0 };
+  const inP = d => d >= from && d <= to, C = id => D.cats[id] || {}, o = { revenue: 0, cos: 0, otherIncome: 0, finIncome: 0, opex: {}, fn: { selling: 0, admin: 0, opex: 0, other: 0 }, dep: 0, impair: 0, finance: 0, tax: 0, disposal: 0 };
   // by function (MFRS 101 / MPERS 5): selling, administrative, other operating, other; o.opex keeps the same costs by category for the nature note
   const exp = (catId, c) => { const g = C(catId).group; if (g === 'costOfSales') o.cos += c; else if (g === 'finance') o.finance += c; else if (g === 'tax') o.tax += c; else { const n = C(catId).name || 'Other expenses'; o.opex[n] = (o.opex[n] || 0) + c; o.fn[o.fn[g] != null ? g : 'opex'] += c; } };
   D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).forEach(i => o.revenue += sgn(i) * toCents(i.total));
   D.txs.filter(t => live(t) && inP(t.date)).forEach(t => {
-    if (t.kind === 'income' && !t.invoiceId) { if (isRevenueCat(C(t.categoryId), t.categoryId)) o.revenue += toCents(t.amount); else o.otherIncome += toCents(t.amount); }
+    if (t.kind === 'income' && !t.invoiceId) { if (isRevenueCat(C(t.categoryId), t.categoryId)) o.revenue += toCents(t.amount); else if (C(t.categoryId).group === 'financeIncome') o.finIncome += toCents(t.amount); else o.otherIncome += toCents(t.amount); }
     if (t.kind === 'expense' && !t.billId) exp(t.categoryId, toCents(t.amount));
   });
   D.bills.filter(b => live(b) && b.docStatus !== 'void' && inP(b.billDate)).forEach(b => exp(b.categoryId, toCents(b.total)));
@@ -324,7 +324,8 @@ function profitLoss(D, from, to, fw) {
   if (fw === 'mfrs') D.leases.filter(live).forEach(l => { if (!l.startDate || !l.endDate) return; leaseRows(l).rows.filter(r => r.month >= monthOf(from) && r.month <= monthOf(to)).forEach(r => { o.dep += r.dep; o.finance += r.interest; exp(l.categoryId, -r.payment); }); });
   const opexTotal = Object.values(o.opex).reduce((a, b) => a + b, 0);
   o.gross = o.revenue - o.cos;
-  o.pbt = o.gross + o.otherIncome + o.disposal - opexTotal - o.dep - o.impair - o.finance;
+  o.netFinance = o.finance - o.finIncome;   // net finance costs: interest paid less interest earned (MFRS 101.82 / MPERS 5.5)
+  o.pbt = o.gross + o.otherIncome + o.disposal - opexTotal - o.dep - o.impair - o.netFinance;
   o.profit = o.pbt - o.tax; o.opexTotal = opexTotal;
   return o;
 }
@@ -910,19 +911,19 @@ function viewSettings() {
 }
 // report groups follow the profit-or-loss lines of MFRS 101 / MPERS Section 5 (expenses by function)
 const GROUPS = { costOfSales: 'Cost of sales', selling: 'Selling & distribution', admin: 'Administrative', opex: 'Other operating expenses', other: 'Other expenses', finance: 'Finance costs', tax: 'Tax & zakat' };
-const IGROUPS = { revenue: 'Revenue', otherIncome: 'Other income' };
+const IGROUPS = { revenue: 'Revenue', otherIncome: 'Other income', financeIncome: 'Finance income (interest)' };
 // standard Malaysian categories, added by Settings → Categories → Add standard categories (names already there are skipped)
 const STD_CATS = { costOfSales: ['Stock & materials', 'Packaging', 'Direct labour', 'Subcontractors', 'Carriage inwards & freight', 'Import duties'],
   selling: ['Advertising', 'Sales commission', 'Delivery & postage', 'Marketplace & payment fees', 'Customer entertainment'],
   admin: ['Salaries & wages', 'EPF, SOCSO & EIS (employer)', 'Staff welfare', 'Rent', 'Utilities', 'Phone & internet', 'Software & apps', 'Printing & stationery', 'Professional fees', 'Licences & permits', 'Insurance', 'Repairs & maintenance', 'Transport & fuel', 'Travel', 'Bank fees', 'Training'],
   opex: ['Donations', 'Penalties & fines', 'Bad debts written off'], other: ['Foreign exchange loss', 'Other expenses'],
   finance: ['Loan interest', 'Hire purchase interest'], tax: ['Income tax', 'Zakat perniagaan'],
-  revenue: ['Sales', 'Service income'], otherIncome: ['Interest income', 'Rental income', 'Grants & subsidies', 'Other income'] };
+  revenue: ['Sales', 'Service income'], otherIncome: ['Rental income', 'Grants & subsidies', 'Other income'], financeIncome: ['Interest income', 'Fixed deposit interest'] };
 const groupsFor = kind => kind === 'income' ? IGROUPS : GROUPS;
 async function addStdCats() {
   const have = new Map(alive('Categories').map(c => [c.name.trim().toLowerCase(), c])), add = [], move = [];
   Object.entries(STD_CATS).forEach(([g, names]) => names.forEach(n => { const c = have.get(n.toLowerCase()), kind = IGROUPS[g] ? 'income' : 'expense';
-    if (!c) add.push({ name: n, kind, group: g }); else if (c.kind === kind && c.group !== g && (!c.group || (kind === 'expense' ? c.group === 'opex' : c.group === 'other'))) move.push(Object.assign({}, c, { group: g })); }));
+    if (!c) add.push({ name: n, kind, group: g }); else if (c.kind === kind && c.group !== g && (!c.group || (kind === 'expense' ? c.group === 'opex' : c.group === 'other' || (g === 'financeIncome' && c.group === 'otherIncome')))) move.push(Object.assign({}, c, { group: g })); }));
   if (!add.length && !move.length) return toast('All standard categories are already there');
   if (!confirm(`Add ${add.length} categor${add.length === 1 ? 'y' : 'ies'}${move.length ? ` and move ${move.length} of yours (${move.map(c => c.name).join(', ')}) into the matching group` : ''}?`)) return;
   for (const r of add.concat(move)) await save('Categories', r);
@@ -2012,7 +2013,7 @@ function repStatements(fw) {
     ...(A.fn.selling || B.fn.selling ? [P('Selling and distribution costs', o => -o.fn.selling)] : []),
     P('Administrative expenses', o => -(o.fn.admin + o.dep)),   // depreciation sits in administrative expenses; shown by nature below
     ...(A.fn.opex || B.fn.opex || A.impair || B.impair ? [P('Other operating expenses', o => -(o.fn.opex + o.impair))] : []), ...(A.fn.other || B.fn.other ? [P('Other expenses', o => -o.fn.other)] : []),
-    P('Finance costs', o => -o.finance), P('Profit before tax', o => o.pbt, 'b'), P(sdn ? 'Income tax expense' : 'Tax and zakat', o => -o.tax), P('Profit for the period', o => o.profit, 'b')]);
+    ...(A.finIncome || B.finIncome ? [P('Finance income', o => o.finIncome, 'i'), P('Finance costs', o => -o.finance, 'i'), P('Net finance costs', o => -o.netFinance)] : [P('Finance costs', o => -o.finance)]), P('Profit before tax', o => o.pbt, 'b'), P(sdn ? 'Income tax expense' : 'Tax and zakat', o => -o.tax), P('Profit for the period', o => o.profit, 'b')]);
   // MFRS 101.104 / MPERS 5.11: with expenses by function, also show them by nature
   html += stmt('nat', 'Analysis of expenses by nature (part of profit before tax, excluding cost of sales and finance costs)', H, [
     ...top.map(n => P(n, o => o.opex[n] || 0, 'i')), ...(rest.length ? [P('Others', o => rest.reduce((t, n) => t + (o.opex[n] || 0), 0), 'i')] : []),
@@ -2071,7 +2072,7 @@ function simpleTable(key, title, head, rows, foot) {
 }
 function repMonthly() {
   const D = repData(), end = monthOf(repPeriod().p.to), rows = [];
-  for (let i = 11; i >= 0; i--) { const m = addMonths(end, -i), p = periodOf('month', m + '-01'), x = profitLoss(D, p.from, p.to, 'mpers'); rows.push([m, x.revenue + x.otherIncome, -(x.revenue + x.otherIncome + x.disposal - x.profit), x.profit]); }
+  for (let i = 11; i >= 0; i--) { const m = addMonths(end, -i), p = periodOf('month', m + '-01'), x = profitLoss(D, p.from, p.to, 'mpers'); rows.push([m, x.revenue + x.otherIncome + x.finIncome, -(x.revenue + x.otherIncome + x.finIncome + x.disposal - x.profit), x.profit]); }
   const ms = rows.map(r => r[0]), g = chart({ kind: 'bars', label: 'Income, costs and profit, 12 months to ' + end, h: 220, labels: ms.map(x => mon(x).slice(0, 3)), ids: ms.map(x => 'statements|month|' + x + '-01'), act: 'gorep', go: 'Open statements ›',
     bars: [{ c: 's1', v: rows.map(r => r[1]) }, { c: 's2', v: rows.map(r => -r[2]) }], line: { v: rows.map(r => r[3]) }, tip: i => `${new Date(ms[i] + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}\nIncome ${fmt(fromCents(rows[i][1]))}\nCosts ${fmt(fromCents(-rows[i][2]))}\nProfit ${fmt(fromCents(rows[i][3]))}` });
   return `<div class="bento"><section class="card span2"><h2>12 months to ${esc(end)}</h2>${legend([['Income', 's1'], ['Costs', 's2'], ['Profit', 'text', 1]])}${g}</section>${simpleTable('monthly', '12 months to ' + end, ['Month', 'Income', 'Costs', 'Profit'], rows)}</div>`;
