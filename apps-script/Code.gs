@@ -7,21 +7,21 @@
 // Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-16.1';
+const VERSION = '2026-12-17.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
 // devices pull by, so a phone with a wrong clock still sends and receives every change.
 const COMMON = ['id', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'deletedAt', 'status', 'syncedAt'];
 const TABLES = {
-  Accounts: ['name', 'type', 'openingBalance', 'order', 'logo'],
+  Accounts: ['name', 'type', 'openingBalance', 'order', 'logo', 'loanAmount', 'loanRate', 'loanMonths', 'loanStart', 'loanMethod'],   // loan*: a loan / hire purchase schedule
   Categories: ['name', 'kind', 'parentId', 'group'],
   Transactions: ['date', 'kind', 'amount', 'accountId', 'toAccountId', 'categoryId', 'partyId', 'shop', 'note', 'fileId', 'fileUrl', 'invoiceId', 'billId', 'recurringId', 'ledgerRef', 'assetId', 'creditId', 'receiptNo', 'project'],   // creditId: a credit note used up by a 'credit' or 'refund' row
-  Customers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo'],
+  Customers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo', 'creditLimit'],
   Suppliers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo'],
   Items: ['name', 'unitPrice', 'kind', 'active', 'trackStock', 'reorderLevel', 'costPrice', 'openingQty', 'taxRate'],
-  Invoices: ['number', 'customerId', 'issueDate', 'dueDate', 'subtotal', 'discount', 'total', 'paid', 'docStatus', 'pdfFileId', 'lastReminderAt', 'reminderCount', 'doubtful', 'docType', 'refId', 'quoteId', 'project', 'tax', 'currency', 'fxRate', 'fxTotal'],   // docType: '' invoice, 'debit' or 'credit' note; refId: the invoice a note is for
-  InvoiceLines: ['invoiceId', 'itemId', 'description', 'qty', 'unitPrice', 'amount', 'taxRate'],   // invoiceId may also be a quote's id
+  Invoices: ['number', 'customerId', 'issueDate', 'dueDate', 'subtotal', 'discount', 'total', 'paid', 'docStatus', 'pdfFileId', 'lastReminderAt', 'reminderCount', 'doubtful', 'docType', 'refId', 'quoteId', 'project', 'tax', 'currency', 'fxRate', 'fxTotal', 'retention', 'retentionDue'],   // docType: '' invoice, 'deposit', 'debit' or 'credit' note; refId: the invoice a note is for
+  InvoiceLines: ['invoiceId', 'itemId', 'description', 'qty', 'unitPrice', 'amount', 'taxRate', 'depositId'],   // invoiceId may also be a quote's or purchase order's id; depositId: a deposit taken off
   Quotes: ['number', 'customerId', 'issueDate', 'dueDate', 'validUntil', 'subtotal', 'discount', 'total', 'docStatus', 'convertedInvoiceId', 'tax', 'currency', 'fxRate', 'fxTotal'],
   Bills: ['number', 'supplierId', 'billDate', 'dueDate', 'total', 'paid', 'docStatus', 'fileId', 'categoryId', 'note', 'fileUrl', 'project', 'tax', 'currency', 'fxRate', 'fxTotal'],
   Recurring: ['name', 'kind', 'amount', 'accountId', 'categoryId', 'frequency', 'nextDate', 'endDate', 'anchorDay'],   // anchorDay: day of month to keep, e.g. 31 → 30 Apr, 31 May
@@ -32,15 +32,19 @@ const TABLES = {
   WorkLogs: ['date', 'type', 'customerId', 'project', 'hours', 'km', 'rate', 'note', 'invoiceId', 'txId'],   // type: time or trip
   StockMoves: ['date', 'itemId', 'qty', 'unitCost', 'note', 'billId'],   // stock in (+) and adjustments (±); sales come from invoice lines
   Employees: ['name', 'icNo', 'position', 'salary', 'startDate', 'endDate', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'over60', 'note', 'phone', 'taxCategory', 'children', 'zakat'],
+  Renewals: ['name', 'dueDate', 'repeat', 'remindDays', 'note'],   // licences, insurance, road tax… repeat: yearly or once
+  Claims: ['employeeId', 'date', 'amount', 'categoryId', 'note', 'fileId', 'fileUrl', 'txId'],   // staff paid out of pocket; paid back with their salary
+  Leaves: ['employeeId', 'type', 'fromDate', 'toDate', 'days', 'note'],
+  PurchaseOrders: ['number', 'supplierId', 'issueDate', 'dueDate', 'total', 'docStatus', 'note', 'billId'],   // lines are InvoiceLines with invoiceId = the PO's id
   Payslips: ['employeeId', 'month', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net', 'paidDate', 'accountId', 'txId', 'note', 'otHours', 'zakat'],
 };
 const PLAIN = { Members: ['email', 'name', 'role', 'active', 'share'], Log: ['at', 'email', 'device', 'action', 'table', 'recordId', 'summary', 'before', 'after'], Settings: ['key', 'value'] };
 // Tables the app may write in this phase. Later phases add to this list.
-const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes', 'WorkLogs', 'StockMoves', 'Employees', 'Payslips'];
+const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes', 'WorkLogs', 'StockMoves', 'Employees', 'Payslips', 'Renewals', 'Claims', 'Leaves', 'PurchaseOrders'];
 // Settings keys anyone signed in may read; only the owner may change them
-const PROFILE = ['businessName', 'businessType', 'nature', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
+const PROFILE = ['businessName', 'zakatNisab', 'businessType', 'nature', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
   'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal', 'taxRate', 'mileageRate', 'hourlyRate', 'bankRules', 'sstRate'];
-const NUMBERS = ['tax', 'fxTotal', 'taxRate', 'openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay', 'cost', 'lifeMonths', 'residual', 'disposalAmount', 'monthlyPayment', 'rate', 'hours', 'km', 'unitCost', 'reorderLevel', 'costPrice', 'openingQty', 'salary', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net'];
+const NUMBERS = ['tax', 'fxTotal', 'taxRate', 'creditLimit', 'loanAmount', 'loanRate', 'loanMonths', 'retention', 'remindDays', 'days', 'openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay', 'cost', 'lifeMonths', 'residual', 'disposalAmount', 'monthlyPayment', 'rate', 'hours', 'km', 'unitCost', 'reorderLevel', 'costPrice', 'openingQty', 'salary', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net'];
 const cols = t => COMMON.concat(TABLES[t]);
 
 /* ---------------- entry points ---------------- */
@@ -194,9 +198,9 @@ function applyChange(ss, cache, c, me, device) {
   inc.updatedBy = me.email;
   const mode = settings().approvalMode || 'overBudget';
   inc.status = statusFor(mode, me, table, inc, old, () => overBudget(readTable(ss, 'Targets', cache).list, readTable(ss, 'Transactions', cache).list, readTable(ss, 'Bills', cache).list, table, inc));
-  if (!old && (table === 'Invoices' || table === 'Quotes') && !inc.number) inc.number = nextNumber(table === 'Quotes' ? 'quote' : inc.docType || 'invoice');
+  if (!old && (table === 'Invoices' || table === 'Quotes' || table === 'PurchaseOrders') && !inc.number) inc.number = nextNumber(table === 'Quotes' ? 'quote' : table === 'PurchaseOrders' ? 'po' : inc.docType || 'invoice');
   if (old && table === 'Invoices') inc.docType = old.docType;   // a credit note stays a credit note
-  if (old && (table === 'Invoices' || table === 'Quotes')) inc.number = old.number;   // numbers never change once given
+  if (old && (table === 'Invoices' || table === 'Quotes' || table === 'PurchaseOrders')) inc.number = old.number;   // numbers never change once given
   inc.syncedAt = now;
   const vals = cols(table).map(k => inc[k] === undefined || inc[k] === null ? '' : inc[k]);
   const sh = ss.getSheetByName(table);
@@ -394,7 +398,7 @@ function clean(table, row) {
     if (NUMBERS.indexOf(k) >= 0) { v = Number(v); if (!isFinite(v)) throw new Error(k + ' is not a number'); o[k] = Math.round(v * 100) / 100; }
     else o[k] = String(v).slice(0, 2000);
   });
-  ['date', 'issueDate', 'dueDate', 'billDate', 'nextDate', 'endDate', 'validUntil', 'purchaseDate', 'disposalDate', 'startDate'].forEach(k => { if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(k + ' must be YYYY-MM-DD'); });
+  ['date', 'issueDate', 'dueDate', 'billDate', 'nextDate', 'endDate', 'validUntil', 'purchaseDate', 'disposalDate', 'startDate', 'fromDate', 'toDate', 'loanStart', 'retentionDue'].forEach(k => { if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(k + ' must be YYYY-MM-DD'); });
   if ((table === 'Targets' || table === 'Closes') && !/^\d{4}-\d{2}$/.test(o.month)) throw new Error('month must be YYYY-MM');
   return o;
 }
@@ -526,7 +530,7 @@ function writeRow(ss, table, T, r) {
   if (T.rowNo[r.id]) sh.getRange(T.rowNo[r.id], 1, 1, vals.length).setValues([vals]);
   else { sh.appendRow(vals); T.rowNo[r.id] = sh.getLastRow(); T.list.push(r); T.byId[r.id] = r; }
 }
-const NUMBERING = { invoice: ['nextInvoiceNo', 'invoicePrefix', 'INV-'], quote: ['nextQuoteNo', 'quotePrefix', 'QUO-'], credit: ['nextCreditNo', 'creditPrefix', 'CN-'], debit: ['nextDebitNo', 'debitPrefix', 'DN-'], receipt: ['nextReceiptNo', 'receiptPrefix', 'RCP-'] };
+const NUMBERING = { invoice: ['nextInvoiceNo', 'invoicePrefix', 'INV-'], quote: ['nextQuoteNo', 'quotePrefix', 'QUO-'], credit: ['nextCreditNo', 'creditPrefix', 'CN-'], debit: ['nextDebitNo', 'debitPrefix', 'DN-'], receipt: ['nextReceiptNo', 'receiptPrefix', 'RCP-'], po: ['nextPoNo', 'poPrefix', 'PO-'] };
 function nextNumber(kind) {
   const k = NUMBERING[kind] || NUMBERING.invoice, s = settings(), n = +s[k[0]] || 1;
   setSetting(k[0], n + 1);
@@ -601,7 +605,7 @@ function invoicePdf(req, me) {
 }
 function docHtml(d, s, cu, lines, pays, isQ, o) {
   o = o || {}; const DO = o.mode === 'do', CN = !isQ && d.docType === 'credit', bill = !isQ && !DO && !CN;
-  const title = isQ ? 'QUOTATION' : DO ? 'DELIVERY ORDER' : CN ? 'CREDIT NOTE' : d.docType === 'debit' ? 'DEBIT NOTE' : 'INVOICE';
+  const title = isQ ? 'QUOTATION' : DO ? 'DELIVERY ORDER' : CN ? 'CREDIT NOTE' : d.docType === 'debit' ? 'DEBIT NOTE' : d.docType === 'deposit' ? 'DEPOSIT INVOICE' : 'INVOICE';
   const e = v => String(v == null ? '' : v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   // a foreign-currency document shows its own currency; payments (kept in RM) are turned back at the document's rate
   const fgn = !!d.currency && d.currency !== 'MYR', fx = fgn ? Number(d.fxRate) || 1 : 1, cur = fgn ? e(d.currency) + ' ' : 'RM ';
@@ -628,7 +632,8 @@ function docHtml(d, s, cu, lines, pays, isQ, o) {
     '<tr><td colspan="3" align="right"><b>Total</b></td><td align="right"><b>' + m(total) + '</b></td></tr>' +
     (fgn ? '<tr><td colspan="4" align="right" style="color:#555;font-size:9pt">Rate 1 ' + e(d.currency) + ' = RM ' + e(d.fxRate) + ' · total RM ' + (Number(d.total) || 0).toFixed(2) + '</td></tr>' : '') +
     (isQ ? '' : CN ? (paid ? '<tr><td colspan="3" align="right">Used or refunded</td><td align="right">-' + m(paid) + '</td></tr>' : '') + '<tr><td colspan="3" align="right"><b>Credit left</b></td><td align="right"><b>' + m(due) + '</b></td></tr>'
-      : (paid ? '<tr><td colspan="3" align="right">Paid</td><td align="right">-' + m(paid) + '</td></tr>' : '') + '<tr><td colspan="3" align="right"><b>Balance due</b></td><td align="right"><b>' + m(due) + '</b></td></tr>') +
+      : (paid ? '<tr><td colspan="3" align="right">Paid</td><td align="right">-' + m(paid) + '</td></tr>' : '') + '<tr><td colspan="3" align="right"><b>Balance due</b></td><td align="right"><b>' + m(due) + '</b></td></tr>'
+        + (Number(d.retention) > 0 ? '<tr><td colspan="3" align="right">of which retention, due ' + e(d.retentionDue) + '</td><td align="right">' + m(d.retention) + '</td></tr>' : '')) +
     '</table>' + (bill && s.bankDetails ? '<p><b>Payment details</b><br>' + nl(s.bankDetails) + '</p>' : '') + (bill && due > 0 ? qrTag(s) : '') + (s.invoiceNote && !CN ? '<p>' + nl(s.invoiceNote) + '</p>' : '') +
     '<p style="color:#777;font-size:9pt">' + (s.sstNo ? '' : 'Not registered for SST. ') + 'Computer-generated document; no signature required.</p></body></html>');
 }
@@ -778,10 +783,12 @@ function installTriggers() {
 function digestLines(d, today) {
   const c = v => Math.round((Number(v) || 0) * 100), rm = cents => 'RM ' + (cents / 100).toFixed(2), on = r => !r.deletedAt && (r.status || 'approved') === 'approved';
   const soon = new Date(Date.parse(today + 'T00:00:00Z') + 3 * 864e5).toISOString().slice(0, 10), L = [];
-  d.invoices.filter(i => on(i) && i.docType !== 'credit' && ['sent', 'partPaid'].indexOf(i.docStatus) >= 0 && i.dueDate && i.dueDate < today)
+  d.invoices.filter(i => on(i) && i.docType !== 'credit' && ['sent', 'partPaid'].indexOf(i.docStatus) >= 0 && i.dueDate && i.dueDate < today && !(c(i.retention) > 0 && (i.retentionDue || '') > today && c(i.total) - c(i.paid) <= c(i.retention)))
     .forEach(i => L.push('Overdue invoice ' + i.number + ' · ' + ((d.customers[i.customerId] || {}).name || '') + ' · ' + rm(c(i.total) - c(i.paid)) + ' · due ' + i.dueDate));
   d.bills.filter(b => on(b) && ['open', 'partPaid'].indexOf(b.docStatus) >= 0 && b.dueDate && b.dueDate <= soon)
     .forEach(b => L.push((b.dueDate < today ? 'Overdue bill ' : 'Bill due ') + ((d.suppliers[b.supplierId] || {}).name || '') + ' · ' + rm(c(b.total) - c(b.paid)) + ' · due ' + b.dueDate));
+  (d.renewals || []).filter(r => !r.deletedAt && r.dueDate && r.dueDate <= new Date(Date.parse(today + 'T00:00:00Z') + (Number(r.remindDays) || 30) * 864e5).toISOString().slice(0, 10))
+    .forEach(r => L.push((r.dueDate < today ? 'Expired: ' : 'Renew soon: ') + r.name + ' · ' + r.dueDate));
   const w = d.txs.filter(t => !t.deletedAt && t.status === 'pending').length + d.bills.filter(b => !b.deletedAt && b.status === 'pending').length;
   if (w) L.push(w + ' entr' + (w === 1 ? 'y is' : 'ies are') + ' waiting for OK');
   return L;
@@ -789,7 +796,7 @@ function digestLines(d, today) {
 function dailyDigest() {
   const s = settings(); if (s.digestEmail !== 'on') return 'off';
   const ss = book(), cache = {}, byId = t => readTable(ss, t, cache).byId, today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
-  const L = digestLines({ invoices: readTable(ss, 'Invoices', cache).list, bills: readTable(ss, 'Bills', cache).list, txs: readTable(ss, 'Transactions', cache).list, customers: byId('Customers'), suppliers: byId('Suppliers') }, today);
+  const L = digestLines({ invoices: readTable(ss, 'Invoices', cache).list, bills: readTable(ss, 'Bills', cache).list, txs: readTable(ss, 'Transactions', cache).list, renewals: readTable(ss, 'Renewals', cache).list, customers: byId('Customers'), suppliers: byId('Suppliers') }, today);
   if (!L.length) return 'nothing';
   const to = members().filter(m => m.active).map(m => m.email).join(',');
   MailApp.sendEmail(to, (s.businessName || 'Business') + ': ' + L.length + ' thing' + (L.length === 1 ? '' : 's') + ' need you today', L.map(x => '• ' + x).join('\n') + '\n\nOpen the app to act on them.');
@@ -922,6 +929,9 @@ function testCore() {
     bills: [{ supplierId: 's', docStatus: 'open', total: 50, dueDate: '2026-12-12' }, { docStatus: 'open', total: 9, dueDate: '2026-12-30' }], txs: [{ status: 'pending' }], customers: { c: { name: 'Cust' } }, suppliers: { s: { name: 'Sup' } } }, '2026-12-09');
   a(DG.length === 3 && /INV-1 · Cust · RM 60.00/.test(DG[0]) && /Bill due Sup/.test(DG[1]) && /1 entry is waiting/.test(DG[2]), 'digest ' + DG.join(' | '));
   a(digestLines({ invoices: [], bills: [], txs: [], customers: {}, suppliers: {} }, '2026-12-09').length === 0, 'no digest when nothing due');
+  const DR = digestLines({ invoices: [{ number: 'INV-3', docStatus: 'partPaid', total: 1000, paid: 950, dueDate: '2026-11-01', retention: 50, retentionDue: '2027-05-01' }], bills: [], txs: [], customers: {}, suppliers: {},
+    renewals: [{ name: 'SSM', dueDate: '2026-12-30', remindDays: 30 }, { name: 'Insurance', dueDate: '2027-06-01' }] }, '2026-12-09');
+  a(DR.length === 1 && DR[0] === 'Renew soon: SSM · 2026-12-30', 'retention held back is not overdue; renewals inside their reminder window');
   testParseReceipt();
   a(isLocked({ lockedAt: '2026-12-01T00:00Z' }) && !isLocked({ lockedAt: '2026-12-01T00:00Z', unlockedAt: '2026-12-02T00:00Z' }) && isLocked({ lockedAt: '2026-12-03T00:00Z', unlockedAt: '2026-12-02T00:00Z' }), 'lock, unlock, lock again');
   const lt = ledgerTx({ id: 'x1', kind: 'ownerDraw', amount: 500, date: '2026-12-01' }, 'A', '', 'Kedai', 9);
