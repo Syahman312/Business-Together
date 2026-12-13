@@ -211,7 +211,7 @@ function balance(acc, txs) { return fromCents(toCents(acc.openingBalance) + txs.
 function monthTotals(txs, month, invoices, bills) {
   let inc = 0, exp = 0;
   txs.filter(t => live(t) && monthOf(t.date) === month).forEach(t => { if (t.kind === 'income' && !t.invoiceId) inc += toCents(t.amount); if (t.kind === 'expense' && !t.billId) exp += toCents(t.amount); });
-  (invoices || []).filter(i => live(i) && issued(i) && monthOf(i.issueDate) === month).forEach(i => { inc += sgn(i) * toCents(i.total); });
+  (invoices || []).filter(i => live(i) && issued(i) && monthOf(i.issueDate) === month).forEach(i => { inc += sgn(i) * netOf(i); });
   (bills || []).filter(b => live(b) && b.docStatus !== 'void' && monthOf(b.billDate) === month).forEach(b => { exp += toCents(b.total); });
   return { revenue: fromCents(inc), expenses: fromCents(exp), net: fromCents(inc - exp) };
 }
@@ -222,11 +222,23 @@ const sgn = i => i.docType === 'credit' ? -1 : 1;
 const usedBy = (d, t) => d.docType === 'credit' ? t.creditId === d.id && (t.kind === 'credit' || t.kind === 'refund') : t.invoiceId === d.id && (t.kind === 'income' || t.kind === 'credit');
 const lineAmount = (qty, price) => fromCents(Math.round((Number(qty) || 0) * toCents(price)));
 // same rule as docState() in Code.gs: totals and status come from lines and payments
-function docState(doc, lines, pays) {
-  const sub = lines.filter(live).reduce((s, l) => s + toCents(l.amount), 0), total = Math.max(0, sub - toCents(doc.discount)), paid = pays.filter(live).reduce((s, t) => s + toCents(t.amount), 0);
-  const st = doc.docStatus === 'draft' || doc.docStatus === 'void' ? doc.docStatus : total > 0 && paid >= total ? 'paid' : paid > 0 ? 'partPaid' : 'sent';
-  return { subtotal: fromCents(sub), total: fromCents(total), paid: fromCents(paid), balance: fromCents(Math.max(0, total - paid)), docStatus: st };
+// SST: each line has a rate %; a discount lowers the tax in proportion. Lines are in the document's currency;
+// total and tax are kept in RM at the document's rate (the books are in RM); fxTotal is the total in that currency.
+const foreign = d => !!d.currency && d.currency !== 'MYR';
+const fxOf = d => foreign(d) ? Number(d.fxRate) || 1 : 1;
+function docTax(lines, discount) {
+  const sub = lines.reduce((s, l) => s + toCents(l.amount), 0), raw = lines.reduce((s, l) => s + Math.round(toCents(l.amount) * (Number(l.taxRate) || 0) / 100), 0);
+  return sub ? Math.round(raw * Math.max(0, sub - toCents(discount)) / sub) : 0;
 }
+function docState(doc, lines, pays) {
+  const L = lines.filter(live), sub = L.reduce((s, l) => s + toCents(l.amount), 0), tax = docTax(L, doc.discount), own = Math.max(0, sub - toCents(doc.discount)) + tax, fx = fxOf(doc);
+  const total = Math.round(own * fx), paid = pays.filter(live).reduce((s, t) => s + toCents(t.amount), 0);
+  const st = doc.docStatus === 'draft' || doc.docStatus === 'void' ? doc.docStatus : total > 0 && paid >= total ? 'paid' : paid > 0 ? 'partPaid' : 'sent';
+  return { subtotal: fromCents(sub), tax: fromCents(Math.round(tax * fx)), total: fromCents(total), fxTotal: foreign(doc) ? fromCents(own) : '', docTax: fromCents(tax), paid: fromCents(paid), balance: fromCents(Math.max(0, total - paid)), docStatus: st };
+}
+const totalsOf = s => ({ subtotal: s.subtotal, tax: s.tax, total: s.total, fxTotal: s.fxTotal });
+// what a document earns, without the SST it collects for Customs (RM cents)
+const netOf = i => toCents(i.total) - toCents(i.tax);
 // same rule as billState() in Code.gs
 function billState(b, pays) {
   const total = toCents(b.total), paid = pays.filter(live).reduce((s, t) => s + toCents(t.amount), 0);
@@ -243,6 +255,16 @@ function guessCat(txs, bills, shop, supplierId) {
   const hit = supplierId ? (bills || []).filter(b => !b.deletedAt && b.supplierId === supplierId && b.categoryId).sort(newest)[0]
     : k ? txs.filter(t => !t.deletedAt && t.kind === 'expense' && t.categoryId && String(t.shop || '').trim().toLowerCase() === k).sort(newest)[0] : null;
   return hit ? hit.categoryId : '';
+}
+// bank rules: one per line, "grab = Transport"; the first word found in the text picks that category
+function ruleCat(rules, text, cats, kind) {
+  const t = String(text || '').toLowerCase();
+  for (const line of String(rules || '').split('\n')) {
+    const i = line.indexOf('='), w = line.slice(0, i).trim().toLowerCase(), name = line.slice(i + 1).trim().toLowerCase();
+    if (i < 1 || !w || !t.includes(w)) continue;
+    const c = cats.find(c => !c.deletedAt && c.kind === kind && String(c.name).trim().toLowerCase() === name); if (c) return c.id;
+  }
+  return '';
 }
 function byCategory(txs, month, kind, bills) {
   const m = {}, add = (c, v) => { m[c || ''] = (m[c || ''] || 0) + toCents(v); };
@@ -317,8 +339,8 @@ const isRevenueCat = (c, id) => c.group === 'revenue' || (c.group !== 'otherInco
 function profitLoss(D, from, to, fw) {
   const inP = d => d >= from && d <= to, C = id => D.cats[id] || {}, o = { revenue: 0, cos: 0, otherIncome: 0, finIncome: 0, opex: {}, fn: { selling: 0, admin: 0, opex: 0, other: 0 }, dep: 0, impair: 0, finance: 0, tax: 0, disposal: 0 };
   // by function (MFRS 101 / MPERS 5): selling, administrative, other operating, other; o.opex keeps the same costs by category for the nature note
-  const exp = (catId, c) => { const g = C(catId).group; if (g === 'costOfSales') o.cos += c; else if (g === 'finance') o.finance += c; else if (g === 'tax') o.tax += c; else { const n = C(catId).name || 'Other expenses'; o.opex[n] = (o.opex[n] || 0) + c; o.fn[o.fn[g] != null ? g : 'opex'] += c; } };
-  D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).forEach(i => o.revenue += sgn(i) * toCents(i.total));
+  const exp = (catId, c) => { const g = C(catId).group; if (g === 'sst') return; if (g === 'costOfSales') o.cos += c; else if (g === 'finance') o.finance += c; else if (g === 'tax') o.tax += c; else { const n = C(catId).name || 'Other expenses'; o.opex[n] = (o.opex[n] || 0) + c; o.fn[o.fn[g] != null ? g : 'opex'] += c; } };
+  D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).forEach(i => o.revenue += sgn(i) * netOf(i));
   D.txs.filter(t => live(t) && inP(t.date)).forEach(t => {
     if (t.kind === 'income' && !t.invoiceId) { if (isRevenueCat(C(t.categoryId), t.categoryId)) o.revenue += toCents(t.amount); else if (C(t.categoryId).group === 'financeIncome') o.finIncome += toCents(t.amount); else o.otherIncome += toCents(t.amount); }
     if (t.kind === 'expense' && !t.billId) exp(t.categoryId, toCents(t.amount));
@@ -338,6 +360,12 @@ function profitLoss(D, from, to, fw) {
   return o;
 }
 const isLiabAcc = a => a.type === 'loan' || a.type === 'card';
+// SST charged on invoices up to a date, less what was paid to Customs (expenses in an "SST" group category)
+function sstOwed(D, d, from) {
+  const inP = x => x <= d && (!from || x >= from), C = id => D.cats[id] || {};
+  return D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).reduce((s, i) => s + sgn(i) * toCents(i.tax), 0)
+    - D.txs.filter(t => live(t) && t.kind === 'expense' && !t.billId && inP(t.date) && C(t.categoryId).group === 'sst').reduce((s, t) => s + toCents(t.amount), 0);
+}
 const balAt = (a, D, d) => toCents(a.openingBalance) + D.txs.filter(t => live(t) && t.date <= d).reduce((s, t) => s + effect(t, a.id), 0);
 function position(D, d, fw) {
   const o = { ppe: D.assets.filter(live).reduce((s, a) => s + nbvAt(a, d), 0), rou: 0, leaseLiab: 0, leaseCurrent: 0 };
@@ -348,8 +376,9 @@ function position(D, d, fw) {
   o.loans = -D.accounts.filter(a => live(a) && a.type === 'loan').reduce((s, a) => s + balAt(a, D, d), 0);
   o.cards = -D.accounts.filter(a => live(a) && a.type === 'card').reduce((s, a) => s + balAt(a, D, d), 0);
   o.ap = ow.ap.reduce((s, x) => s + x.bal, 0);
+  o.sst = sstOwed(D, d);
   o.nonCurrentAssets = o.ppe + o.rou; o.currentAssets = o.ar + o.cash; o.assets = o.nonCurrentAssets + o.currentAssets;
-  o.nonCurrentLiab = o.leaseLiab - o.leaseCurrent; o.currentLiab = o.ap + o.cards + o.loans + o.leaseCurrent; o.liabilities = o.nonCurrentLiab + o.currentLiab;
+  o.nonCurrentLiab = o.leaseLiab - o.leaseCurrent; o.currentLiab = o.ap + o.sst + o.cards + o.loans + o.leaseCurrent; o.liabilities = o.nonCurrentLiab + o.currentLiab;
   const q = equityAt(D, d, fw); Object.assign(o, q);
   o.diff = o.assets - o.liabilities - o.equity;   // shown as "Unreconciled difference" when not 0
   return o;
@@ -366,7 +395,7 @@ const workValue = w => Math.round((Number(w.type === 'trip' ? w.km : w.hours) ||
 // income and costs per project / tag in a period (accrual, like the P&L)
 function projectTotals(D, from, to) {
   const o = {}, inP = d => d >= from && d <= to, add = (p, k, c) => { p = String(p || '').trim(); if (!p) return; o[p] = o[p] || { income: 0, costs: 0 }; o[p][k] += c; };
-  D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).forEach(i => add(i.project, 'income', sgn(i) * toCents(i.total)));
+  D.invoices.filter(i => live(i) && issued(i) && inP(i.issueDate)).forEach(i => add(i.project, 'income', sgn(i) * netOf(i)));
   D.txs.filter(t => live(t) && inP(t.date)).forEach(t => { if (t.kind === 'income' && !t.invoiceId) add(t.project, 'income', toCents(t.amount)); if (t.kind === 'expense' && !t.billId) add(t.project, 'costs', toCents(t.amount)); });
   D.bills.filter(b => live(b) && b.docStatus !== 'void' && inP(b.billDate)).forEach(b => add(b.project, 'costs', toCents(b.total)));
   return Object.entries(o).map(([name, v]) => ({ name, income: v.income, costs: v.costs, profit: v.income - v.costs })).sort((a, b) => b.income - a.income || a.name.localeCompare(b.name));
@@ -492,7 +521,7 @@ function csvRows(text) {
 }
 const MONS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 function bankDate(v) {
-  let m = String(v).match(/^(\d{4})-(\d{1,2})-(\d{1,2})/), y, mo, d;
+  let m = String(v).trim().match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/), y, mo, d;
   if (m) [, y, mo, d] = m.map(Number);
   else if ((m = String(v).match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/))) { d = +m[1]; mo = +m[2]; y = +m[3]; }
   else if ((m = String(v).match(/^(\d{1,2})[\s-]([A-Za-z]{3})[A-Za-z]*[\s-](\d{2,4})/)) && MONS[m[2].toLowerCase()]) { d = +m[1]; mo = MONS[m[2].toLowerCase()]; y = +m[3]; }
@@ -506,6 +535,31 @@ function bankAmt(v) {
   return isFinite(n) ? (neg ? -1 : 1) * toCents(n) : 0;
 }
 // lines: [{date, desc, amt (cents, + money in)}]; reads a header row with a date column and amount or debit / credit columns
+// marketplace payout / order report (Shopee, TikTok Shop, Lazada… saved as CSV): one line per order.
+// Finds a date, the sales amount and the amount paid out; fees are the gap. Summed per day.
+// shortcut: column names are guessed; a report with neither a sales nor a payout column is refused with a clear message
+function parsePayoutCsv(text) {
+  const R = csvRows(text), money = /amount|price|total|payout|settle|release|income|sales|revenue|subtotal|escrow|jumlah/i;
+  const h = R.findIndex(r => r.some(c => /date|time|tarikh/i.test(c)) && r.some(c => money.test(c)));
+  if (h < 0) throw new Error('Could not find the header row: it needs a date column and an amount column. If the file is Excel, save it as CSV first.');
+  const H = R[h].map(c => String(c).trim()), find = (...res) => { for (const re of res) { const i = H.findIndex(c => re.test(c)); if (i >= 0) return i; } return -1; };
+  const findAmt = (...res) => { for (const re of res) { const i = H.findIndex(c => re.test(c) && !/date|time|tarikh/i.test(c)); if (i >= 0) return i; } return -1; };
+  const di = find(/payout.*(date|time)|release.*(date|time)|settle.*(date|time)|(date|time).*(payout|release|settle)/i, /order.*(date|time)|(date|time).*order/i, /date|tarikh/i, /time/i);
+  const ni = findAmt(/total.*(payout|settle|release)/i, /(payout|settle|release|escrow).*amount/i, /net.*(amount|income|payout)/i, /^payout|^settlement/i);
+  const gi = findAmt(/original.*price/i, /(product|item).*price/i, /(order|sales|gross).*(amount|total|price)/i, /subtotal/i, /revenue/i, /^sales$/i, /selling price/i);
+  // one signed Amount column (Lazada-style: sales +, fees −) when there is neither
+  const ai = ni < 0 && gi < 0 ? findAmt(/amount|jumlah/i) : -1;
+  if (ni < 0 && gi < 0 && ai < 0) throw new Error('Could not find a sales or payout amount column');
+  const oi = find(/order.*(id|no|sn|number)|^order$/i), days = {};
+  R.slice(h + 1).forEach(r => {
+    const date = bankDate(r[di]); if (!date) return;
+    const a = ai >= 0 ? bankAmt(r[ai]) : 0, net = ai >= 0 ? a : ni >= 0 ? bankAmt(r[ni]) : null, gross = ai >= 0 ? Math.max(a, 0) : gi >= 0 ? bankAmt(r[gi]) : net; if (!gross && !net) return;
+    const x = days[date] = days[date] || { date, gross: 0, net: 0, orders: 0 };
+    x.gross += gross; x.net += net == null ? gross : net; x.orders++;
+  });
+  const list = Object.values(days).sort((a, b) => a.date.localeCompare(b.date)).map(x => Object.assign(x, { fees: Math.max(0, x.gross - x.net), gross: Math.max(x.gross, x.net) }));
+  return { cols: { date: H[di], gross: gi >= 0 ? H[gi] : ai >= 0 ? H[ai] + ' (+)' : '', net: ni >= 0 ? H[ni] : ai >= 0 ? H[ai] : '', order: oi >= 0 ? H[oi] : '' }, days: list };
+}
 function parseBankCsv(text) {
   const R = csvRows(text), h = R.findIndex(r => r.some(c => /date|tarikh/i.test(c)) && r.some(c => /amount|amaun|debit|credit|withdraw|deposit|keluar|masuk/i.test(c)));
   if (h < 0) throw new Error('Could not find the header row (it needs a Date column and an Amount or Debit/Credit column)');
@@ -919,15 +973,15 @@ function viewSettings() {
   </div>`;
 }
 // report groups follow the profit-or-loss lines of MFRS 101 / MPERS Section 5 (expenses by function)
-const GROUPS = { costOfSales: 'Cost of sales', selling: 'Selling & distribution', admin: 'Administrative', opex: 'Other operating expenses', other: 'Other expenses', finance: 'Finance costs', tax: 'Tax & zakat' };
+const GROUPS = { costOfSales: 'Cost of sales', selling: 'Selling & distribution', admin: 'Administrative', opex: 'Other operating expenses', other: 'Other expenses', finance: 'Finance costs', tax: 'Tax & zakat', sst: 'SST paid to Customs (not an expense)' };
 const IGROUPS = { revenue: 'Revenue', otherIncome: 'Other income', financeIncome: 'Finance income (interest)' };
 // standard Malaysian categories, added by Settings → Categories → Add standard categories (names already there are skipped)
 const STD_CATS = { costOfSales: ['Stock & materials', 'Packaging', 'Direct labour', 'Subcontractors', 'Carriage inwards & freight', 'Import duties'],
   selling: ['Advertising', 'Sales commission', 'Delivery & postage', 'Marketplace & payment fees', 'Customer entertainment'],
   admin: ['Salaries & wages', 'EPF, SOCSO & EIS (employer)', 'Staff welfare', 'Rent', 'Utilities', 'Phone & internet', 'Software & apps', 'Printing & stationery', 'Professional fees', 'Licences & permits', 'Insurance', 'Repairs & maintenance', 'Transport & fuel', 'Travel', 'Bank fees', 'Training'],
-  opex: ['Donations', 'Penalties & fines', 'Bad debts written off'], other: ['Foreign exchange loss', 'Other expenses'],
-  finance: ['Loan interest', 'Hire purchase interest'], tax: ['Income tax', 'Zakat perniagaan'],
-  revenue: ['Sales', 'Service income'], otherIncome: ['Rental income', 'Grants & subsidies', 'Other income'], financeIncome: ['Interest income', 'Fixed deposit interest'] };
+  opex: ['Donations', 'Penalties & fines', 'Bad debts written off'], other: ['Foreign exchange loss', 'Cash shortage', 'Other expenses'],
+  finance: ['Loan interest', 'Hire purchase interest'], tax: ['Income tax', 'Zakat perniagaan'], sst: ['SST payment'],
+  revenue: ['Sales', 'Service income'], otherIncome: ['Rental income', 'Grants & subsidies', 'Foreign exchange gain', 'Cash overage', 'Other income'], financeIncome: ['Interest income', 'Fixed deposit interest'] };
 const groupsFor = kind => kind === 'income' ? IGROUPS : GROUPS;
 async function addStdCats() {
   const have = new Map(alive('Categories').map(c => [c.name.trim().toLowerCase(), c])), add = [], move = [];
@@ -1054,8 +1108,8 @@ async function saveExpense(form) {
   dlg.close(); toast(r.status === 'pending' ? 'Saved · waiting for OK' : 'Saved'); render(); sync();
 }
 
-function accountForm(id) {
-  const a = id ? S.rows.Accounts.get(id) : { type: 'bank', openingBalance: 0, order: accounts().length };
+function accountForm(id, pre) {
+  const a = id ? S.rows.Accounts.get(id) : Object.assign({ type: 'bank', openingBalance: 0, order: accounts().length }, pre);
   openDlg(`<form id="accform"><h3 id="dlgtitle">${id ? 'Edit account' : 'New account'}</h3>
     <label for="a-name">Name</label><input id="a-name" name="name" required value="${esc(a.name || '')}" placeholder="e.g. Maybank Business">
     <label for="a-type">Type</label><select id="a-type" name="type">${[['bank', 'Bank'], ['cash', 'Cash'], ['card', 'Credit card'], ['loan', 'Loan'], ['taxReserve', 'Tax reserve']].map(([v, l]) => `<option value="${v}" ${a.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -1104,9 +1158,37 @@ const docNo = d => d.number || (pending(d.id) ? 'Numbered at sync' : 'No number'
 const salesCat = () => (alive('Categories').find(c => c.kind === 'income' && /^sales$/i.test(c.name)) || alive('Categories').find(c => c.kind === 'income') || {}).id || '';
 
 function viewSales() {
-  const tab = S.salesTab || 'invoices', tabs = [['invoices', 'Invoices'], ['quotes', 'Quotations'], ['customers', 'Customers'], ['items', 'Items'], ['stock', 'Stock'], ['work', 'Time & trips']];
+  const tab = S.salesTab || 'invoices', tabs = [['invoices', 'Invoices'], ['quotes', 'Quotations'], ['customers', 'Customers'], ['items', 'Items'], ['stock', 'Stock'], ['work', 'Time & trips'], ['market', 'Marketplace']];
   const head = `<div class="chips" role="tablist" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="btn ${tab === k ? 'primary' : ''}" role="tab" aria-selected="${tab === k}" data-act="stab" data-id="${k}">${l}</button>`).join('')}</div>`;
-  return head + ({ invoices: salesInvoices, quotes: salesQuotes, customers: salesCustomers, items: salesItems, stock: viewStock, work: viewWork })[tab]();
+  return head + ({ invoices: salesInvoices, quotes: salesQuotes, customers: salesCustomers, items: salesItems, stock: viewStock, work: viewWork, market: viewMarket })[tab]();
+}
+/* ---------- marketplace payouts: Shopee / TikTok Shop / Lazada CSV → sales and fees per day ---------- */
+const PLATS = ['Shopee', 'TikTok Shop', 'Lazada', 'Other marketplace'];
+function viewMarket() {
+  const M = S.mp || {}, A = accounts(), acc = M.acc || (A.find(a => /shopee|tiktok|lazada|wallet/i.test(a.name)) || A.find(a => a.type === 'bank') || A[0] || {}).id, r = M.res;
+  const sum = k => r.days.reduce((a, x) => a + x[k], 0);
+  return `<div class="bento"><section class="card span2"><h2>Import marketplace sales</h2><p class="muted" style="font-size:13px;margin-top:0">Download the payout, income or settlement report from Seller Centre and save it as CSV. Each day becomes one sale (before fees) and one fees expense. Importing the same days again replaces them, so nothing is counted twice.</p>
+    <div class="row" style="gap:8px"><span class="grow"><label for="mp-plat">Marketplace</label><select id="mp-plat" data-mp="plat">${PLATS.map(x => `<option ${(M.plat || PLATS[0]) === x ? 'selected' : ''}>${x}</option>`).join('')}</select></span>
+      <span class="grow"><label for="mp-acc">Paid into</label><select id="mp-acc" data-mp="acc">${opt(A, acc)}</select></span></div>
+    <p class="muted" style="font-size:12px">Tip: a Cash account called "${esc(M.plat || PLATS[0])} wallet" keeps the seller balance apart until you withdraw it to the bank (record the withdrawal as a transfer).</p>
+    <label class="btn" style="display:inline-flex;align-items:center;margin-top:6px;color:var(--text)">Choose CSV file<input type="file" accept=".csv,text/csv,text/plain" name="mpcsv" class="hide"></label>${M.err ? `<p class="neg" role="alert">${esc(M.err)}</p>` : ''}</section>
+  ${r ? `<section class="card span2"><h2>${r.days.length} day${r.days.length === 1 ? '' : 's'} · ${sum('orders')} lines</h2><p class="muted" style="font-size:13px">Read: date from “${esc(r.cols.date)}”${r.cols.gross ? `, sales from “${esc(r.cols.gross)}”` : ''}${r.cols.net ? `, paid out from “${esc(r.cols.net)}”` : ''}. Check the totals against Seller Centre before saving.</p>
+    <div class="row spread"><span>Sales</span><b>${fmt(fromCents(sum('gross')))}</b></div><div class="row spread"><span>Fees</span><b>-${fmt(fromCents(sum('fees')))}</b></div><div class="row spread" style="font-size:18px"><b>Paid out</b><b>${fmt(fromCents(sum('net')))}</b></div>
+    <div class="row" style="gap:8px;margin-top:12px"><button class="btn primary" data-act="mpsave">Save ${r.days.length} day${r.days.length === 1 ? '' : 's'}</button><button class="btn" data-act="mpclear">Clear</button></div></section>
+  ${simpleTable('mp', (M.plat || PLATS[0]) + ' payouts by day', ['Date', 'Lines', 'Sales', 'Fees', 'Paid out'], r.days.map(x => [x.date, String(x.orders), x.gross, -x.fees, x.net]))}` : ''}</div>`;
+}
+async function mpSave() {
+  const M = S.mp, plat = M.plat || PLATS[0], acc = M.acc || $('#mp-acc').value, key = plat.toLowerCase().replace(/\W+/g, ''), now = new Date().toISOString();
+  const sc = salesCat(), fc = (await catNamed('Marketplace & payment fees', 'expense', 'selling')).id;
+  // fixed ids per marketplace and day: a second import of the same day updates these rows instead of adding new ones
+  const row = (id, x) => Object.assign({ id, createdAt: (S.rows.Transactions.get(id) || {}).createdAt || now, createdBy: (S.rows.Transactions.get(id) || {}).createdBy || S.session.email, accountId: acc, shop: plat, date: x.date }, x.r);
+  for (const x of M.res.days) {
+    await save('Transactions', row(`mp-${key}-${x.date}-s`, { date: x.date, r: { kind: 'income', amount: fromCents(x.gross), categoryId: sc, note: x.orders + ' line(s) from ' + plat + ' report' } }));
+    const fid = `mp-${key}-${x.date}-f`;
+    if (x.fees) await save('Transactions', row(fid, { date: x.date, r: { kind: 'expense', amount: fromCents(x.fees), categoryId: fc, note: plat + ' fees, commission and shipping' } }));
+    else if (S.rows.Transactions.get(fid) && !S.rows.Transactions.get(fid).deletedAt) await save('Transactions', Object.assign({}, S.rows.Transactions.get(fid), { deletedAt: now }));
+  }
+  toast(M.res.days.length + ' day(s) saved'); S.mp = { plat, acc }; render();
 }
 function salesInvoices() {
   const I = invoices().map(i => Object.assign({}, i, { s: inv(i) })), open = I.filter(i => billable(i) && ['sent', 'partPaid', 'overdue'].includes(i.s.shown));
@@ -1151,8 +1233,9 @@ function docForm(table, id, pre) {
   if (!C.length) { toast('Add a customer first'); return custForm(); }
   const q = table === 'Quotes', today = todayMY(), terms = +(S.settings.defaultTerms || 14), ref = pre && S.rows.Invoices.get(pre.refId);
   const d = id ? S.rows[table].get(id) : Object.assign({ customerId: C[0].id, issueDate: today, dueDate: addDays(today, +C[0].terms || terms), validUntil: addDays(today, 30), discount: 0, docStatus: 'draft' }, ref ? { customerId: ref.customerId, docType: pre.docType, refId: ref.id, project: ref.project || '', dueDate: pre.docType === 'credit' ? '' : addDays(today, +customer(ref.customerId).terms || terms) } : {});
-  const L = id ? linesOf(id) : ref && pre.docType === 'credit' ? linesOf(ref.id).map(l => ({ description: l.description, qty: l.qty, unitPrice: l.unitPrice, itemId: l.itemId })) : [{}];
+  const L = id ? linesOf(id) : ref && pre.docType === 'credit' ? linesOf(ref.id).map(l => ({ description: l.description, qty: l.qty, unitPrice: l.unitPrice, itemId: l.itemId, taxRate: l.taxRate })) : [{}];
   const cn = d.docType === 'credit', kind = q ? 'quotation' : (DOCNAME[d.docType] || 'invoice').toLowerCase();
+  if (ref && !id) Object.assign(d, { currency: ref.currency || '', fxRate: ref.fxRate || '' });   // a note is in its invoice's currency
   const items = alive('Items').filter(x => x.active !== 'false');
   openDlg(`<form id="docform"><h3 id="dlgtitle">${id ? 'Edit ' : 'New '}${kind}${d.number ? ' ' + esc(d.number) : ''}</h3>
     ${d.refId ? `<p class="muted" style="margin:0">For invoice ${esc(docNo(S.rows.Invoices.get(d.refId) || {}))}${cn ? ' · lower the lines to what you are taking back' : ' · type the extra charge'}</p>` : ''}
@@ -1160,12 +1243,13 @@ function docForm(table, id, pre) {
     <div class="row" style="gap:8px"><span class="grow"><label for="d-iss">Issue date</label><input id="d-iss" type="date" name="issueDate" required value="${esc(d.issueDate)}"></span>
       ${cn ? '' : `<span class="grow"><label for="d-due">${q ? 'Valid until' : 'Due date'}</label><input id="d-due" type="date" name="${q ? 'validUntil' : 'dueDate'}" required value="${esc(q ? d.validUntil : d.dueDate)}"></span>`}</div>
     <input type="hidden" name="docType" value="${esc(d.docType || '')}"><input type="hidden" name="refId" value="${esc(d.refId || '')}"><input type="hidden" name="quoteId" value="${esc(d.quoteId || '')}">
+    ${d.refId ? `<input type="hidden" name="currency" value="${esc(d.currency || 'MYR')}"><input type="hidden" name="fxRate" value="${esc(d.fxRate || '')}">` : curField('d', d)}
     ${projField(d.project)}
     <datalist id="itemlist">${items.map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
     <label>Lines</label><div id="lines">${L.map(lineRow).join('')}</div>
     <button type="button" class="btn" data-act="addline" style="margin-top:8px">+ Add line</button>
-    <label for="d-disc">Discount (RM)</label><input id="d-disc" name="discount" inputmode="decimal" value="${toCents(d.discount) / 100 || ''}" placeholder="0.00">
-    <p class="row spread" style="font-size:18px"><b>Total</b><b id="d-total"></b></p>
+    <label for="d-disc">Discount</label><input id="d-disc" name="discount" inputmode="decimal" value="${toCents(d.discount) / 100 || ''}" placeholder="0.00">
+    <p class="row spread" style="font-size:18px"><b>Total</b><b id="d-total"></b></p><p class="muted" id="d-tnote" style="margin:0;text-align:right;font-size:13px"></p>
     <input type="hidden" name="id" value="${esc(id || '')}"><input type="hidden" name="table" value="${table}">
     <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">${id && (d.docStatus === 'draft' || q) ? '<button type="button" class="btn danger" data-act="deldoc">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button>
       ${q ? '<button class="btn primary" value="sent">Save</button>' : `${d.docStatus === 'draft' ? '<button class="btn" value="draft">Save draft</button>' : ''}<button class="btn primary" value="sent">${d.docStatus === 'draft' ? 'Save &amp; issue' : 'Save'}</button>`}</div></form>`);
@@ -1175,30 +1259,48 @@ const lineRow = l => `<div class="line card" style="background:var(--card2);padd
   <label class="hide">Description</label><input name="desc" list="itemlist" aria-label="Description" placeholder="Description" required value="${esc(l.description || '')}">
   <div class="row" style="gap:8px;margin-top:8px"><input name="qty" aria-label="Quantity" inputmode="decimal" style="flex:0 0 22%" value="${l.qty != null ? l.qty : 1}">
   <input name="price" aria-label="Unit price (RM)" inputmode="decimal" placeholder="Unit price" style="flex:1;min-width:0" value="${l.unitPrice != null ? toCents(l.unitPrice) / 100 : ''}">
-  <b class="amt" style="text-align:right;white-space:nowrap;font-size:14px"></b><button type="button" class="iconbtn" aria-label="Remove line" data-act="rmline">✕</button></div></div>`;
+  <button type="button" class="iconbtn" aria-label="Remove line" data-act="rmline">✕</button></div>
+  <div class="row" style="gap:8px;margin-top:8px">${sstOn() || +l.taxRate ? `<span class="muted" style="font-size:13px;font-weight:700">SST</span><select name="taxRate" aria-label="SST rate" style="flex:0 0 40%">${TAXRATES.map(r => `<option value="${r}" ${+(l.taxRate != null && l.taxRate !== '' ? l.taxRate : sstDefault()) === r ? 'selected' : ''}>${r ? r + '%' : 'No SST'}</option>`).join('')}</select>` : '<input type="hidden" name="taxRate" value="0">'}
+  <b class="amt grow" style="text-align:right;white-space:nowrap;font-size:14px"></b></div></div>`;
 const num = v => Number(String(v || '').replace(/,/g, '.')) || 0;
+const CURRENCIES = ['MYR', 'USD', 'SGD', 'EUR', 'GBP', 'AUD', 'CNY', 'JPY', 'HKD', 'THB', 'IDR', 'BND'], TAXRATES = [0, 5, 6, 8, 10];
+const fmtC = (v, d) => foreign(d) ? d.currency + ' ' + fmt(v).replace('RM ', '') : fmt(v);
+const sstOn = () => !!S.settings.sstNo, sstDefault = () => sstOn() ? +(S.settings.sstRate || 8) : 0;
+// currency picker + rate; the rate box shows only for a foreign currency
+const curField = (pre, d) => `<div class="row" style="gap:8px"><span class="grow"><label for="${pre}-cur">Currency</label><select id="${pre}-cur" name="currency" data-cur="${pre}">${CURRENCIES.map(c => `<option ${(d.currency || 'MYR') === c ? 'selected' : ''}>${c}</option>`).join('')}</select></span>
+  <span class="grow" id="${pre}-fxw" ${foreign(d) ? '' : 'hidden'}><label for="${pre}-fx" id="${pre}-fxl">1 ${esc(d.currency || '')} = RM</label><input id="${pre}-fx" name="fxRate" inputmode="decimal" placeholder="e.g. 4.4500" value="${esc(d.fxRate || '')}"></span></div>`;
+// a foreign amount paid against a document: the part at the document's rate settles it, the rest is an exchange gain or loss
+async function fxSettle(d, fAmt, bankC, balC, base) {
+  const fx = fxOf(d), book = Math.min(balC, Math.round(toCents(fAmt) * fx)), full = toCents(fAmt) >= Math.round(balC / fx) ? balC : book, diff = (base.kind === 'income' ? 1 : -1) * (bankC - full);
+  await save('Transactions', Object.assign({}, base, { amount: fromCents(full) }));
+  if (bankC !== full) { const gain = diff > 0, c = gain ? await catNamed('Foreign exchange gain', 'income', 'otherIncome') : await catNamed('Foreign exchange loss', 'expense', 'other');
+    await save('Transactions', { kind: gain ? 'income' : 'expense', amount: fromCents(Math.abs(bankC - full)), date: base.date, accountId: base.accountId, categoryId: c.id, shop: base.shop, partyId: base.partyId, note: 'Exchange difference · ' + base.note }); }
+}
 function docTotal() {
   const f = $('#docform'); if (!f) return;
-  let sub = 0;
-  f.querySelectorAll('.line').forEach(r => { const a = lineAmount(num(r.querySelector('[name=qty]').value), num(r.querySelector('[name=price]').value)); r.querySelector('.amt').textContent = fmt(a); sub += toCents(a); });
-  $('#d-total').textContent = fmt(fromCents(Math.max(0, sub - toCents(num(f.discount.value)))));
+  const d = { currency: f.currency.value, fxRate: f.fxRate.value }, L = [...f.querySelectorAll('.line')].map(r => ({ amount: lineAmount(num(r.querySelector('[name=qty]').value), num(r.querySelector('[name=price]').value)), taxRate: num(r.querySelector('[name=taxRate]').value), r }));
+  L.forEach(l => { l.r.querySelector('.amt').textContent = fmtC(l.amount, d); });
+  const sub = L.reduce((a, l) => a + toCents(l.amount), 0), tax = docTax(L, num(f.discount.value)), tot = Math.max(0, sub - toCents(num(f.discount.value))) + tax;
+  $('#d-total').textContent = fmtC(fromCents(tot), d);
+  $('#d-tnote').textContent = [tax ? 'includes SST ' + fmtC(fromCents(tax), d) : '', foreign(d) ? (num(d.fxRate) > 0 ? '= ' + fmt(fromCents(Math.round(tot * num(d.fxRate)))) : 'enter the rate') : ''].filter(Boolean).join(' · ');
 }
 async function saveDoc(form, status) {
   const d = Object.fromEntries(new FormData(form)), table = d.table, q = table === 'Quotes';
   const itemByName = n => (alive('Items').find(x => x.name.toLowerCase() === n.toLowerCase()) || {}).id || '';
-  const rows = [...form.querySelectorAll('.line')].map(r => ({ id: r.querySelector('[name=lid]').value, description: r.querySelector('[name=desc]').value.trim(), qty: num(r.querySelector('[name=qty]').value), unitPrice: fromCents(toCents(num(r.querySelector('[name=price]').value))) })).filter(l => l.description);
+  const rows = [...form.querySelectorAll('.line')].map(r => ({ id: r.querySelector('[name=lid]').value, description: r.querySelector('[name=desc]').value.trim(), qty: num(r.querySelector('[name=qty]').value), unitPrice: fromCents(toCents(num(r.querySelector('[name=price]').value))), taxRate: num(r.querySelector('[name=taxRate]').value) })).filter(l => l.description);
+  const fgn = d.currency && d.currency !== 'MYR'; if (fgn && !(num(d.fxRate) > 0)) return toast('Enter the exchange rate: 1 ' + d.currency + ' = how many RM');
   if (!rows.length) return toast('Add at least one line');
   if (rows.some(l => !(l.qty > 0))) return toast('Quantity must be above 0');
   const base = d.id ? S.rows[table].get(d.id) : {};
-  const doc = Object.assign({}, base, { customerId: d.customerId, issueDate: d.issueDate, discount: fromCents(toCents(num(d.discount))), project: (d.project || '').trim() }, q ? { validUntil: d.validUntil, docStatus: base.docStatus || 'sent' }
+  const doc = Object.assign({}, base, { customerId: d.customerId, issueDate: d.issueDate, discount: fromCents(toCents(num(d.discount))), project: (d.project || '').trim(), currency: fgn ? d.currency : '', fxRate: fgn ? String(num(d.fxRate)) : '' }, q ? { validUntil: d.validUntil, docStatus: base.docStatus || 'sent' }
     : { dueDate: d.docType === 'credit' ? '' : d.dueDate, docStatus: base.docStatus && base.docStatus !== 'draft' ? base.docStatus : status, docType: base.docType || d.docType || '', refId: base.refId || d.refId || '', quoteId: base.quoteId || d.quoteId || '' });
   const r = await save(table, doc, true);
   const keep = new Set();
-  for (const l of rows) { const old = l.id ? S.rows.InvoiceLines.get(l.id) : {}; const n = await save('InvoiceLines', Object.assign({}, old, { invoiceId: r.id, itemId: itemByName(l.description) || old.itemId || '', description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: lineAmount(l.qty, l.unitPrice) }), true); keep.add(n.id); }
+  for (const l of rows) { const old = l.id ? S.rows.InvoiceLines.get(l.id) : {}; const n = await save('InvoiceLines', Object.assign({}, old, { invoiceId: r.id, itemId: itemByName(l.description) || old.itemId || '', description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: lineAmount(l.qty, l.unitPrice), taxRate: l.taxRate }), true); keep.add(n.id); }
   for (const l of linesOf(r.id)) if (!keep.has(l.id)) await save('InvoiceLines', Object.assign({}, l, { deletedAt: new Date().toISOString() }), true);
   // shown totals also kept on the row for the Sheet; the server works them out again
   const s = docState(r, linesOf(r.id), q ? [] : paysOf(r.id));
-  await save(table, Object.assign({}, S.rows[table].get(r.id), { subtotal: s.subtotal, total: s.total }, q ? {} : { paid: s.paid }));
+  await save(table, Object.assign({}, S.rows[table].get(r.id), totalsOf(s), q ? {} : { paid: s.paid }));
   dlg.close(); toast('Saved'); docView(r.id);
 }
 
@@ -1214,10 +1316,12 @@ function docView(id) {
     <span class="row" style="gap:4px">-${fmt(t.amount)}${t.kind === 'income' ? `<button class="btn" style="min-height:36px;padding:4px 10px" data-act="receipt" data-id="${t.id}">Receipt</button>` : ''}<button class="iconbtn" aria-label="Delete ${fmt(t.amount)}" data-act="delpay" data-id="${t.id}">✕</button></span></p>`;
   openDlg(`<div class="row spread"><h3 id="dlgtitle" style="margin:0">${q ? 'Quotation' : docName(d)} ${esc(docNo(d))}</h3>${pill(st)}</div>
     <p class="muted" style="margin:6px 0 12px">${esc(c.name)} · issued ${esc(d.issueDate)}${q ? ' · valid until ' + esc(d.validUntil || '—') : cn ? '' : ' · due ' + esc(d.dueDate || '—')}${ref ? ` · for <button class="btn" style="min-height:32px;padding:2px 10px" data-act="doc" data-id="${ref.id}">${esc(docNo(ref))}</button>` : ''}${d.project ? ' · ' + esc(d.project) : ''}</p>
-    <ul class="list">${L.map(l => `<li><span class="grow">${esc(l.description)}<br><span class="muted" style="font-size:13px">${esc(l.qty)} × ${fmt(l.unitPrice)}</span></span><b>${fmt(l.amount)}</b></li>`).join('')}</ul>
+    <ul class="list">${L.map(l => `<li><span class="grow">${esc(l.description)}<br><span class="muted" style="font-size:13px">${esc(l.qty)} × ${fmtC(l.unitPrice, d)}${+l.taxRate ? ' · SST ' + esc(+l.taxRate) + '%' : ''}</span></span><b>${fmtC(l.amount, d)}</b></li>`).join('')}</ul>
     <div style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px">
-      ${+d.discount ? `<p class="row spread" style="margin:4px 0"><span>Discount</span><span>-${fmt(d.discount)}</span></p>` : ''}
-      <p class="row spread" style="margin:4px 0;font-size:18px"><b>Total</b><b>${fmt(s.total)}</b></p>
+      ${+d.discount ? `<p class="row spread" style="margin:4px 0"><span>Discount</span><span>-${fmtC(d.discount, d)}</span></p>` : ''}
+      ${+s.docTax ? `<p class="row spread" style="margin:4px 0"><span>SST</span><span>${fmtC(s.docTax, d)}</span></p>` : ''}
+      <p class="row spread" style="margin:4px 0;font-size:18px"><b>Total</b><b>${fmtC(foreign(d) ? s.fxTotal : s.total, d)}</b></p>
+      ${foreign(d) ? `<p class="row spread muted" style="margin:4px 0;font-size:13px"><span>In the books at 1 ${esc(d.currency)} = RM ${esc(d.fxRate)}</span><span>${fmt(s.total)}</span></p>` : ''}
       ${q ? (parts.length ? `${parts.map(x => `<p class="row spread" style="margin:4px 0"><button class="btn" style="min-height:32px;padding:2px 10px" data-act="doc" data-id="${x.id}">${esc(docNo(x))}</button><span>${fmt(x.total)}</span></p>`).join('')}<p class="row spread" style="margin:4px 0"><b>Left to bill</b><b>${fmt(fromCents(leftQ))}</b></p>` : '')
         : `${P.map(payLine).join('')}<p class="row spread" style="margin:4px 0;font-size:18px"><b>${cn ? 'Credit left' : 'Balance due'}</b><b class="${s.shown === 'overdue' ? 'neg' : ''}">${fmt(s.balance)}</b></p>
         ${notes.map(x => `<p class="row spread" style="margin:4px 0"><button class="btn" style="min-height:32px;padding:2px 10px" data-act="doc" data-id="${x.id}">${esc(docName(x))} ${esc(docNo(x))}</button><span>${x.docType === 'credit' ? '-' : '+'}${fmt(x.total)}</span></p>`).join('')}`}</div>
@@ -1257,8 +1361,10 @@ async function delDoc(id) {
 function payForm(id) {
   const A = accounts(); if (!A.length) { toast('Add an account first'); return accountForm(); }
   const d = S.rows.Invoices.get(id), s = inv(d);
-  openDlg(`<form id="payform"><h3 id="dlgtitle">Payment for ${esc(docNo(d))}</h3><p class="muted">${esc(customer(d.customerId).name)} · balance ${fmt(s.balance)}</p>
-    <label for="p-amt">Amount (RM)</label><input id="p-amt" class="amount" name="amount" inputmode="decimal" required value="${toCents(s.balance) / 100}">
+  const fx = fxOf(d), fb = Math.round(toCents(s.balance) / fx) / 100;
+  openDlg(`<form id="payform"><h3 id="dlgtitle">Payment for ${esc(docNo(d))}</h3><p class="muted">${esc(customer(d.customerId).name)} · balance ${foreign(d) ? fmtC(fb, d) + ' (' + fmt(s.balance) + ')' : fmt(s.balance)}</p>
+    <label for="p-amt">Amount (${foreign(d) ? esc(d.currency) : 'RM'})</label><input id="p-amt" class="amount" name="amount" inputmode="decimal" required value="${foreign(d) ? fb : toCents(s.balance) / 100}">
+    ${foreign(d) ? `<label for="p-myr">Money into the bank (RM)</label><input id="p-myr" name="myr" inputmode="decimal" required value="${toCents(s.balance) / 100}"><p class="muted" style="font-size:13px;margin:4px 0 0">Any difference from ${fmt(s.balance)} is recorded as a foreign exchange gain or loss.</p>` : ''}
     <label for="p-date">Date received</label><input id="p-date" type="date" name="date" required value="${todayMY()}">
     <label for="p-acc">Into account</label><select id="p-acc" name="accountId">${opt(A.filter(isCash).length ? A.filter(isCash) : A)}</select>
     <label for="p-note">Note</label><input id="p-note" name="note" placeholder="e.g. DuitNow ref">
@@ -1272,18 +1378,20 @@ function pickInvoice() {
 async function savePay(form) {
   const d = Object.fromEntries(new FormData(form)), amount = num(d.amount), i = S.rows.Invoices.get(d.invoiceId);
   if (!(amount > 0)) return toast('Enter an amount above 0');
+  const base = { kind: 'income', date: d.date, accountId: d.accountId, categoryId: salesCat(), partyId: i.customerId, invoiceId: i.id, shop: customer(i.customerId).name, note: (d.note.trim() || 'Payment ' + docNo(i)) };
+  if (foreign(i)) { const myr = num(d.myr); if (!(myr > 0)) return toast('Enter the RM that reached the bank'); await fxSettle(i, amount, toCents(myr), toCents(inv(i).balance), base); dlg.close(); toast('Payment saved'); return docView(i.id); }
   if (toCents(amount) > toCents(inv(i).balance) && !confirm('That is more than the balance due. Save anyway?')) return;
-  await save('Transactions', { kind: 'income', date: d.date, amount: fromCents(toCents(amount)), accountId: d.accountId, categoryId: salesCat(), partyId: i.customerId, invoiceId: i.id, shop: customer(i.customerId).name, note: (d.note.trim() || 'Payment ' + docNo(i)) });
+  await save('Transactions', Object.assign(base, { amount: fromCents(toCents(amount)) }));
   dlg.close(); toast('Payment saved'); docView(i.id);
 }
 
 /* --- quotation → invoice --- */
 async function convertQuote(id) {
   const qd = S.rows.Quotes.get(id), c = customer(qd.customerId), today = todayMY();
-  const r = await save('Invoices', { customerId: qd.customerId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: qd.discount, docStatus: 'sent', quoteId: id }, true);
-  for (const l of linesOf(id)) await save('InvoiceLines', { invoiceId: r.id, itemId: l.itemId, description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: l.amount }, true);
+  const r = await save('Invoices', { customerId: qd.customerId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: qd.discount, docStatus: 'sent', quoteId: id, currency: qd.currency || '', fxRate: qd.fxRate || '' }, true);
+  for (const l of linesOf(id)) await save('InvoiceLines', { invoiceId: r.id, itemId: l.itemId, description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: l.amount, taxRate: l.taxRate || 0 }, true);
   const s = docState(r, linesOf(r.id), []);
-  await save('Invoices', Object.assign({}, S.rows.Invoices.get(r.id), { subtotal: s.subtotal, total: s.total }), true);
+  await save('Invoices', Object.assign({}, S.rows.Invoices.get(r.id), totalsOf(s)), true);
   await save('Quotes', Object.assign({}, qd, { docStatus: 'converted', convertedInvoiceId: r.id }));
   toast('Invoice made'); docView(r.id);
 }
@@ -1291,6 +1399,8 @@ async function convertQuote(id) {
 // deposit / progress billing: bill part of a quotation now, the rest later; each part is its own invoice linked by quoteId
 async function partBill(id, rest) {
   const qd = S.rows.Quotes.get(id), total = toCents(docState(qd, linesOf(id), []).total), c = customer(qd.customerId), today = todayMY();
+  // shortcut: part bills are plain RM lines; a quotation with SST or in another currency is billed whole with Make invoice
+  if (toCents(qd.tax) || foreign(qd)) return toast('This quotation has SST or another currency: use Make invoice');
   const billed = invoices().filter(x => x.quoteId === id && x.docStatus !== 'void').reduce((a, x) => a + toCents(x.total), 0), left = total - billed;
   let amt = left, pct = '';
   if (!rest) {
@@ -1560,8 +1670,8 @@ async function billTime(custId) {
   const L = works().filter(w => w.type === 'time' && !w.invoiceId && w.customerId === custId).reverse(), c = customer(custId), today = todayMY(); if (!L.length) return;
   if (!confirm(`Make a draft invoice for ${c.name}: ${L.length} entr${L.length === 1 ? 'y' : 'ies'}, ${fmt(fromCents(L.reduce((a, w) => a + workValue(w), 0)))}?`)) return;
   const r = await save('Invoices', { customerId: custId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: 0, docStatus: 'draft', project: L[0].project || '' }, true);
-  for (const w of L) { await save('InvoiceLines', { invoiceId: r.id, description: w.date + (w.note ? ' · ' + w.note : '') + ' (hours)', qty: +w.hours, unitPrice: +w.rate, amount: fromCents(workValue(w)) }, true); await save('WorkLogs', Object.assign({}, w, { invoiceId: r.id }), true); }
-  const st = docState(r, linesOf(r.id), []); await save('Invoices', Object.assign({}, S.rows.Invoices.get(r.id), { subtotal: st.subtotal, total: st.total }));
+  for (const w of L) { await save('InvoiceLines', { invoiceId: r.id, description: w.date + (w.note ? ' · ' + w.note : '') + ' (hours)', qty: +w.hours, unitPrice: +w.rate, amount: fromCents(workValue(w)), taxRate: sstDefault() }, true); await save('WorkLogs', Object.assign({}, w, { invoiceId: r.id }), true); }
+  const st = docState(r, linesOf(r.id), []); await save('Invoices', Object.assign({}, S.rows.Invoices.get(r.id), totalsOf(st)));
   toast('Draft invoice made: check it, then issue'); docView(r.id);
 }
 // unclaimed trips become one expense, paid from the account chosen
@@ -1608,9 +1718,9 @@ async function sendWa(id) {
   busy('Preparing the message…');
   try {
     const r = await docPdf(id, true), biz = S.settings.businessName || '';
-    const msg = q ? `Hi ${c.name}, here is our quotation ${d.number} for ${fmt(s.total)}, valid until ${d.validUntil}.\n${r.url}\n\nThank you,\n${biz}`
-      : d.docType === 'credit' ? `Hi ${c.name}, here is credit note ${d.number} for ${fmt(s.total)}${d.refId ? ' (invoice ' + docNo(S.rows.Invoices.get(d.refId) || {}) + ')' : ''}.\n${r.url}\n\nThank you,\n${biz}`
-      : `Hi ${c.name}, here is ${d.docType === 'debit' ? 'debit note' : 'invoice'} ${d.number} for ${fmt(s.balance)}, due ${d.dueDate}.\n${r.url}${S.settings.bankDetails ? '\n\nPayment details:\n' + S.settings.bankDetails : ''}\n\nThank you,\n${biz}`;
+    const msg = q ? `Hi ${c.name}, here is our quotation ${d.number} for ${fmtC(foreign(d) ? s.fxTotal : s.total, d)}, valid until ${d.validUntil}.\n${r.url}\n\nThank you,\n${biz}`
+      : d.docType === 'credit' ? `Hi ${c.name}, here is credit note ${d.number} for ${fmtC(foreign(d) ? s.fxTotal : s.total, d)}${d.refId ? ' (invoice ' + docNo(S.rows.Invoices.get(d.refId) || {}) + ')' : ''}.\n${r.url}\n\nThank you,\n${biz}`
+      : `Hi ${c.name}, here is ${d.docType === 'debit' ? 'debit note' : 'invoice'} ${d.number} for ${foreign(d) ? fmtC(Math.round(toCents(s.balance) / fxOf(d)) / 100, d) : fmt(s.balance)}, due ${d.dueDate}.\n${r.url}${S.settings.bankDetails ? '\n\nPayment details:\n' + S.settings.bankDetails : ''}\n\nThank you,\n${biz}`;
     S.waMsg = msg;
     openDlg(`<h3 id="dlgtitle">Send to ${esc(c.name)}</h3><p class="muted">+${esc(phone)}</p><pre style="white-space:pre-wrap;font:inherit;background:var(--card2);padding:12px;border-radius:14px">${esc(msg)}</pre>
       <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap"><a class="btn primary" style="text-decoration:none;display:inline-flex;align-items:center" href="https://wa.me/${phone}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Open WhatsApp</a>
@@ -1638,6 +1748,7 @@ function itemForm(id) {
   openDlg(`<form id="itemform"><h3 id="dlgtitle">${id ? 'Edit item' : 'New item'}</h3>
     <label for="i-n">Name</label><input id="i-n" name="name" required value="${esc(x.name || '')}">
     <label for="i-p">Unit price (RM)</label><input id="i-p" name="unitPrice" inputmode="decimal" value="${x.unitPrice != null ? toCents(x.unitPrice) / 100 : ''}">
+    ${sstOn() || +x.taxRate ? `<label for="i-t">SST</label><select id="i-t" name="taxRate"><option value="">Usual rate</option>${TAXRATES.map(r => `<option value="${r}" ${x.taxRate !== '' && x.taxRate != null && +x.taxRate === r ? 'selected' : ''}>${r ? r + '%' : 'No SST'}</option>`).join('')}</select>` : ''}
     <label for="i-k">Kind</label><select id="i-k" name="kind"><option value="service" ${x.kind !== 'product' ? 'selected' : ''}>Service</option><option value="product" ${x.kind === 'product' ? 'selected' : ''}>Product</option></select>
     <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="active" style="width:22px;min-height:22px" ${x.active !== 'false' ? 'checked' : ''}> Show in invoice lines</label>
     <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="trackStock" style="width:22px;min-height:22px" ${x.trackStock === 'true' ? 'checked' : ''}> Count stock for this item</label>
@@ -1649,7 +1760,7 @@ function itemForm(id) {
 }
 const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['nature', 'Nature of business'], ['ssmNo', 'SSM registration no.'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
   ['bankDetails', 'Bank details on invoices'], ['invoicePrefix', 'Invoice prefix'], ['quotePrefix', 'Quotation prefix'], ['defaultTerms', 'Default payment terms (days)'], ['invoiceNote', 'Note at the bottom of invoices'],
-  ['fyEnd', 'Financial year end (MM-DD)'], ['tin', 'TIN (e-Invoice)'], ['msic', 'MSIC code (e-Invoice)'], ['sstNo', 'SST registration no.'],
+  ['fyEnd', 'Financial year end (MM-DD)'], ['tin', 'TIN (e-Invoice)'], ['msic', 'MSIC code (e-Invoice)'], ['sstNo', 'SST registration no. (turns on SST on invoice lines)'], ['sstRate', 'Usual SST rate % for new lines (e.g. 8)'],
   ['#', 'Approvals and reports'], ['approvalMode', 'Approvals'], ['framework', 'Reporting standard'], ['eclRates', 'MFRS expected credit loss % (not due, 1–30, 31–60, 61–90, over 90 days)'], ['transitionDate', 'MFRS transition date (optional)'],
   ['taxRate', 'Tax set-aside rate % (estimate; ask your tax agent)'], ['hourlyRate', 'Hourly rate for time (RM)'], ['mileageRate', 'Mileage rate per km (RM)'],
   ['#', 'Reminders'], ['digestEmail', 'Morning email (8am, only when something is due)'], ['waTemplateFriendly', 'WhatsApp reminder · friendly'], ['waTemplateFirm', 'WhatsApp reminder · firm'], ['waTemplateFinal', 'WhatsApp reminder · final']];
@@ -1711,7 +1822,9 @@ const ACT = {
   delslip: (_, b) => softDelete('Payslips', b.closest('form').elements.id.value, 'payslip'), printslip: id => printSlip(id), slippdf: (id, b) => slipPdf(id, b.closest('form')), payslip: async (id, b) => { if (await saveSlip(b.closest('form'), true)) salForm(id); }, paystat: () => salForm(),
   paymonth: id => { S.payMonth = addMonths(S.payMonth || monthOf(todayMY()), +id); render(); },
   crop: () => cropStart(), cropno: () => showPreview(), cropok: async () => { await reshape(S.crop); readReceipt(pendingFile); }, turn: () => reshape(null, true), saveimg: () => saveImg(),
-  stdcats: () => addStdCats(),
+  stdcats: () => addStdCats(), copymail: () => navigator.clipboard.writeText(S.settings.billMail).then(() => toast('Copied'), () => toast('Could not copy')), mpsave: () => mpSave(), mpclear: () => { S.mp = { plat: (S.mp || {}).plat, acc: (S.mp || {}).acc }; render(); },
+  pettynew: () => accountForm(null, { type: 'cash', name: 'Petty cash' }), pettyup: id => transferForm({ title: 'Top up petty cash', to: id }),
+  pettyspend: id => expenseForm(null, false, { accountId: id }), pettycount: id => countForm(id),
   stockmove: id => stockForm(id), stockedit: id => stockForm(null, id), delmove: (_, b) => softDelete('StockMoves', b.closest('form').elements.id.value, 'move'),
   worklog: id => workForm(id), wfilter: id => { S.workFilter = id; render(); }, billtime: id => billTime(id), claimtrips: () => claimForm(),
   delwork: (_, b) => softDelete('WorkLogs', b.closest('form').elements.id.value, 'entry'),
@@ -1733,19 +1846,40 @@ ST.open = ['p-amber', 'To pay'];
 const expCats = () => alive('Categories').filter(c => c.kind === 'expense').sort((a, b) => a.name.localeCompare(b.name));
 
 function viewExpensesTabs() {
-  const tab = S.expTab || 'expenses', tabs = [['expenses', 'Expenses'], ['bills', 'Bills'], ['recurring', 'Recurring'], ['suppliers', 'Suppliers'], ['budget', 'Budget'], ['payroll', 'Payroll']];
+  const tab = S.expTab || 'expenses', tabs = [['expenses', 'Expenses'], ['bills', 'Bills'], ['recurring', 'Recurring'], ['suppliers', 'Suppliers'], ['budget', 'Budget'], ['payroll', 'Payroll'], ['petty', 'Petty cash']];
   return `<div class="chips" role="tablist" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="btn ${tab === k ? 'primary' : ''}" role="tab" aria-selected="${tab === k}" data-act="etab" data-id="${k}">${l}</button>`).join('')}</div>`
-    + ({ expenses: viewExpenses, bills: viewBills, recurring: viewRecurring, suppliers: viewSuppliers, budget: viewBudget, payroll: viewPayroll })[tab]();
+    + ({ expenses: viewExpenses, bills: viewBills, recurring: viewRecurring, suppliers: viewSuppliers, budget: viewBudget, payroll: viewPayroll, petty: viewPetty })[tab]();
 }
 const monthNav = m => `<div class="row spread" style="margin-bottom:10px"><button class="iconbtn" aria-label="Previous month" data-month="-1">‹</button><b>${new Date(m + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}</b><button class="iconbtn" aria-label="Next month" data-month="1">›</button></div>`;
 const billRow = b => { const s = bst(b); return `<li><button class="item" data-act="bill" data-id="${b.id}">${av(b.createdBy)}<span class="grow"><b>${esc(supplier(b.supplierId).name)}</b>${b.number ? ' · ' + esc(b.number) : ''}<br><span class="muted" style="font-size:13px">Bill ${esc(b.billDate)} · due ${esc(b.dueDate || '—')} · ${esc((cat(b.categoryId) || {}).name || 'No category')}</span></span>
   <span style="text-align:right"><b>-${money(s.shown === 'paid' || s.shown === 'void' ? s.total : s.balance)}</b><br>${pill(b.status === 'pending' || b.status === 'rejected' ? b.status : s.shown)}</span></button></li>`; };
 
+/* ---------- petty cash: a Cash account topped up from the bank and counted now and then ---------- */
+function viewPetty() {
+  const P = accounts().filter(a => a.type === 'cash');
+  if (!P.length) return `<div class="card"><h2>Petty cash</h2><p class="muted">Keep a small cash box for parking, stamps and small buys. Top it up from the bank, record what you spend from it, and count it now and then.</p><button class="btn primary" data-act="pettynew">Set up petty cash</button></div>`;
+  const T = txs();
+  return `<div class="bento">${P.map(a => { const moves = T.filter(t => live(t) && effect(t, a.id)).sort((x, y) => String(y.date).localeCompare(x.date)).slice(0, 8);
+    return `<section class="card span2"><h2>${esc(a.name)}</h2><div class="big">${money(balance(a, T))}</div>
+    <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap"><button class="btn primary" data-act="pettyup" data-id="${a.id}">Top up</button><button class="btn" data-act="pettyspend" data-id="${a.id}">Spend</button><button class="btn" data-act="pettycount" data-id="${a.id}">Count cash</button></div>
+    ${moves.length ? `<ul class="list" style="margin-top:12px">${moves.map(txRow).join('')}</ul>` : '<p class="muted">Nothing yet.</p>'}</section>`; }).join('')}</div>`;
+}
+function countForm(id) {
+  const a = S.rows.Accounts.get(id), book = toCents(balance(a, txs()));
+  openDlg(`<form id="countform"><h3 id="dlgtitle">Count ${esc(a.name)}</h3><p class="muted" style="font-size:13px">The app says <b>${fmt(fromCents(book))}</b> should be in the box. Count the notes and coins and enter what is really there. Any difference is recorded as cash short or cash over.</p>
+    <label for="pc-n">Counted (RM)</label><input id="pc-n" class="amount" name="counted" inputmode="decimal" required>
+    <label for="pc-d">Date</label><input id="pc-d" type="date" name="date" required value="${todayMY()}">
+    <input type="hidden" name="accountId" value="${esc(id)}"><input type="hidden" name="book" value="${book}">
+    <div class="row" style="margin-top:18px;gap:8px"><span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save count</button></div></form>`);
+}
+// find a category by name, or make it (used by petty cash counts)
+async function catNamed(name, kind, group) { return alive('Categories').find(c => c.kind === kind && c.name.toLowerCase() === name.toLowerCase()) || await save('Categories', { name, kind, group }); }
 function viewBills() {
   const B = bills().map(b => Object.assign({}, b, { s: bst(b) })), open = B.filter(b => ['open', 'partPaid', 'overdue'].includes(b.s.shown));
   const late = open.filter(b => b.s.shown === 'overdue'), soon = open.filter(b => b.s.shown !== 'overdue' && b.dueDate && b.dueDate <= addDays(todayMY(), 3));
   const f = S.billFilter || 'open', list = B.filter(b => f === 'all' || (f === 'open' ? ['open', 'partPaid', 'overdue'].includes(b.s.shown) : b.s.shown === f)).sort((a, b) => String(a.dueDate).localeCompare(b.dueDate));
-  return `<div class="bento"><section class="card"><h2>To pay</h2><div class="big">${money(open.reduce((a, b) => a + b.s.balance, 0))}</div>
+  const mail = S.settings.billMail ? `<section class="card span2"><h2>Bills by email</h2><p style="margin:0">Forward a supplier's bill (PDF or photo) to <b>${esc(S.settings.billMail)}</b>${navigator.clipboard ? ` <button class="btn" style="min-height:32px;padding:2px 10px" data-act="copymail">Copy</button>` : ''}</p><p class="muted" style="font-size:13px;margin:6px 0 0">Within 15 minutes it shows here waiting for your OK, with the file saved. Open it, check the amount and category, and save.</p></section>` : '';
+  return `<div class="bento">${mail}<section class="card"><h2>To pay</h2><div class="big">${money(open.reduce((a, b) => a + b.s.balance, 0))}</div>
     <p class="muted" style="font-size:13px;margin:6px 0 12px">${open.length} unpaid · <span class="${late.length ? 'neg' : ''}">${late.length} overdue</span> · ${soon.length} due in 3 days</p><button class="btn primary" data-act="newbill">New bill</button></section>
   <section class="card span2"><div class="chips" role="group" aria-label="Filter bills" style="margin-bottom:8px">${[['open', 'Unpaid'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['all', 'All']].map(([k, l]) => `<button class="btn ${f === k ? 'primary' : ''}" aria-pressed="${f === k}" data-act="bfilter" data-id="${k}">${l}</button>`).join('')}</div>
   ${list.length ? `<ul class="list">${list.map(billRow).join('')}</ul>` : '<p class="empty">No bills here.</p>'}</section></div>`;
@@ -1757,7 +1891,9 @@ function billForm(id) {
   pendingFile = null;
   openDlg(`<form id="billform"><h3 id="dlgtitle">${id ? 'Edit bill' : 'New bill'}</h3>
     <label for="b-sup">Supplier</label><select id="b-sup" name="supplierId" required>${opt(P, b.supplierId)}</select>
-    <label for="b-amt">Amount (RM)</label><input id="b-amt" class="amount" name="total" inputmode="decimal" required value="${b.total != null ? toCents(b.total) / 100 : ''}" placeholder="0.00">
+    <label for="b-amt">Amount${foreign(b) ? '' : ' (RM)'}</label><input id="b-amt" class="amount" name="total" inputmode="decimal" required value="${b.total != null ? toCents(foreign(b) ? b.fxTotal : b.total) / 100 : ''}" placeholder="0.00">
+    ${curField('b', b)}
+    <label for="b-sst">SST included (RM, optional)</label><input id="b-sst" name="tax" inputmode="decimal" value="${toCents(b.tax) / 100 || ''}" placeholder="0.00">
     <div class="row" style="gap:8px"><span class="grow"><label for="b-date">Bill date</label><input id="b-date" type="date" name="billDate" required value="${esc(b.billDate)}"></span>
       <span class="grow"><label for="b-due">Due date</label><input id="b-due" type="date" name="dueDate" required value="${esc(b.dueDate)}"></span></div>
     <label for="b-cat">Category</label><select id="b-cat" name="categoryId" required>${opt(expCats(), b.categoryId, 'Choose…')}</select>
@@ -1771,11 +1907,14 @@ function billForm(id) {
     <div class="row" style="margin-top:18px;gap:8px">${id && !billPays(id).length ? '<button type="button" class="btn danger" data-act="delbill">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
 async function saveBill(form) {
-  const d = Object.fromEntries(new FormData(form)), total = num(d.total);
-  if (!(total > 0)) return toast('Enter an amount above 0');
+  const d = Object.fromEntries(new FormData(form)), fgn = d.currency !== 'MYR', own = num(d.total), total = fgn ? Math.round(toCents(own) * num(d.fxRate)) / 100 : own;
+  if (!(own > 0)) return toast('Enter an amount above 0');
+  if (fgn && !(num(d.fxRate) > 0)) return toast('Enter the exchange rate: 1 ' + d.currency + ' = how many RM');
+  if (toCents(num(d.tax)) > toCents(total)) return toast('SST cannot be more than the bill');
   const base = d.id ? S.rows.Bills.get(d.id) : { docStatus: 'open' };
   const note = await budgetCheck(d.categoryId, monthOf(d.billDate), total, d.id, d.note.trim()); if (note === null) return;
-  const r = await save('Bills', Object.assign({}, base, { supplierId: d.supplierId, total: fromCents(toCents(total)), billDate: d.billDate, dueDate: d.dueDate, categoryId: d.categoryId, number: d.number.trim(), note, project: (d.project || '').trim() }));
+  const r = await save('Bills', Object.assign({}, base, { supplierId: d.supplierId, total: fromCents(toCents(total)), billDate: d.billDate, dueDate: d.dueDate, categoryId: d.categoryId, number: d.number.trim(), note, project: (d.project || '').trim(),
+    tax: fromCents(toCents(num(d.tax))), currency: fgn ? d.currency : '', fxRate: fgn ? String(num(d.fxRate)) : '', fxTotal: fgn ? fromCents(toCents(own)) : '' }));
   if (pendingFile) await queue({ type: 'file', table: 'Bills', id: r.id, mime: pendingFile.mime, data: pendingFile.data });
   dlg.close(); toast(r.status === 'pending' ? 'Saved · waiting for OK' : 'Saved'); billView(r.id);
 }
@@ -1785,7 +1924,8 @@ function billView(id) {
   openDlg(`<div class="row spread"><h3 id="dlgtitle" style="margin:0">Bill · ${esc(supplier(b.supplierId).name)}</h3>${pill(s.shown)}</div>
     <p class="muted" style="margin:6px 0 12px">${b.number ? esc(b.number) + ' · ' : ''}bill ${esc(b.billDate)} · due ${esc(b.dueDate || '—')} · ${esc((cat(b.categoryId) || {}).name || 'No category')}</p>
     ${b.note ? `<p>${esc(b.note)}</p>` : ''}${b.fileUrl ? `<p><a href="${esc(b.fileUrl)}" target="_blank" rel="noopener">View bill copy ↗</a></p>` : ''}
-    <p class="row spread" style="font-size:18px;margin:4px 0"><b>Total</b><b>${fmt(s.total)}</b></p>
+    <p class="row spread" style="font-size:18px;margin:4px 0"><b>Total</b><b>${foreign(b) ? fmtC(b.fxTotal, b) + ' = ' : ''}${fmt(s.total)}</b></p>
+    ${+b.tax ? `<p class="row spread muted" style="margin:4px 0"><span>of which SST</span><span>${fmt(b.tax)}</span></p>` : ''}
     ${P.map(t => `<p class="row spread" style="margin:4px 0"><span>Paid ${esc(t.date)} · ${esc((acc(t.accountId) || {}).name || '')}</span><span class="row" style="gap:4px">-${fmt(t.amount)}<button class="iconbtn" aria-label="Delete payment of ${fmt(t.amount)}" data-act="delbpay" data-id="${t.id}">✕</button></span></p>`).join('')}
     <p class="row spread" style="font-size:18px;margin:4px 0"><b>Left to pay</b><b class="${s.shown === 'overdue' ? 'neg' : ''}">${fmt(s.balance)}</b></p>
     <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:14px">${s.balance > 0 && s.shown !== 'void' ? `<button class="btn primary" data-act="paybill" data-id="${id}">Pay bill</button>` : ''}
@@ -1794,8 +1934,10 @@ function billView(id) {
 function payBillForm(id) {
   const A = accounts(); if (!A.length) { toast('Add an account first'); return accountForm(); }
   const b = S.rows.Bills.get(id), s = bst(b);
-  openDlg(`<form id="bpayform"><h3 id="dlgtitle">Pay ${esc(supplier(b.supplierId).name)}</h3><p class="muted">Left to pay ${fmt(s.balance)}</p>
-    <label for="q-amt">Amount (RM)</label><input id="q-amt" class="amount" name="amount" inputmode="decimal" required value="${toCents(s.balance) / 100}">
+  const fb = Math.round(toCents(s.balance) / fxOf(b)) / 100;
+  openDlg(`<form id="bpayform"><h3 id="dlgtitle">Pay ${esc(supplier(b.supplierId).name)}</h3><p class="muted">Left to pay ${foreign(b) ? fmtC(fb, b) + ' (' + fmt(s.balance) + ')' : fmt(s.balance)}</p>
+    <label for="q-amt">Amount (${foreign(b) ? esc(b.currency) : 'RM'})</label><input id="q-amt" class="amount" name="amount" inputmode="decimal" required value="${foreign(b) ? fb : toCents(s.balance) / 100}">
+    ${foreign(b) ? `<label for="q-myr">Money out of the bank (RM)</label><input id="q-myr" name="myr" inputmode="decimal" required value="${toCents(s.balance) / 100}"><p class="muted" style="font-size:13px;margin:4px 0 0">Any difference from ${fmt(s.balance)} is recorded as a foreign exchange gain or loss.</p>` : ''}
     <label for="q-date">Date paid</label><input id="q-date" type="date" name="date" required value="${todayMY()}">
     <label for="q-acc">From account</label><select id="q-acc" name="accountId">${opt(A)}</select>
     <input type="hidden" name="billId" value="${id}">
@@ -1804,8 +1946,10 @@ function payBillForm(id) {
 async function saveBillPay(form) {
   const d = Object.fromEntries(new FormData(form)), amount = num(d.amount), b = S.rows.Bills.get(d.billId);
   if (!(amount > 0)) return toast('Enter an amount above 0');
+  const base = { kind: 'expense', date: d.date, accountId: d.accountId, categoryId: b.categoryId, partyId: b.supplierId, billId: b.id, shop: supplier(b.supplierId).name, note: 'Bill payment' + (b.number ? ' ' + b.number : ''), fileId: b.fileId || '', fileUrl: b.fileUrl || '' };
+  if (foreign(b)) { const myr = num(d.myr); if (!(myr > 0)) return toast('Enter the RM that left the bank'); await fxSettle(b, amount, toCents(myr), toCents(bst(b).balance), base); dlg.close(); toast('Payment saved'); return billView(b.id); }
   if (toCents(amount) > toCents(bst(b).balance) && !confirm('That is more than is left to pay. Save anyway?')) return;
-  await save('Transactions', { kind: 'expense', date: d.date, amount: fromCents(toCents(amount)), accountId: d.accountId, categoryId: b.categoryId, partyId: b.supplierId, billId: b.id, shop: supplier(b.supplierId).name, note: 'Bill payment' + (b.number ? ' ' + b.number : ''), fileId: b.fileId || '', fileUrl: b.fileUrl || '' });
+  await save('Transactions', Object.assign(base, { amount: fromCents(toCents(amount)) }));
   dlg.close(); toast('Payment saved'); billView(b.id);
 }
 
@@ -1984,7 +2128,7 @@ function viewLog() {
 const repData = () => ({ cats: Object.fromEntries(all('Categories').map(c => [c.id, c])), eclRates: S.settings.eclRates, accounts: all('Accounts'), txs: all('Transactions'), bills: all('Bills'),
   invoices: all('Invoices').map(i => Object.assign({}, i, { total: inv(i).total })), assets: all('FixedAssets'), leases: all('Leases'), members: S.members });
 const acct = c => { const s = fmt(fromCents(Math.abs(c))).replace('RM ', ''); return c < 0 ? '(' + s + ')' : c ? s : '–'; };
-const RTABS = [['statements', 'Statements'], ['monthly', 'Monthly P&L'], ['budget', 'Budget vs actual'], ['aging', 'Who owes'], ['sales', 'Sales'], ['projects', 'Projects'], ['assets', 'Fixed assets'], ['leases', 'Leases'], ['tax', 'Tax'], ['forecast', 'Cash forecast']];
+const RTABS = [['statements', 'Statements'], ['monthly', 'Monthly P&L'], ['budget', 'Budget vs actual'], ['aging', 'Who owes'], ['sales', 'Sales'], ['projects', 'Projects'], ['assets', 'Fixed assets'], ['leases', 'Leases'], ['tax', 'Tax'], ['sst', 'SST'], ['forecast', 'Cash forecast']];
 function repPeriod() { const k = S.repKind || 'year', p = periodOf(k, S.repRef || todayMY(), S.settings.fyEnd); return { k, p, q: prevPeriod(p, k, S.settings.fyEnd) }; }
 // a statement: rows of [label, current, previous, style]; style b = bold total, h = heading, i = indented
 function stmt(key, title, head, rows) {
@@ -2001,7 +2145,7 @@ function viewReports() {
   const per = ['statements', 'monthly', 'budget', 'sales', 'projects', 'tax'].includes(tab) ? `<div class="row noprint" style="flex-wrap:wrap;gap:8px;margin-bottom:12px"><div class="chips" role="group" aria-label="Period length">${[['month', 'Month'], ['quarter', 'Quarter'], ['year', 'Year']].map(([x, l]) => `<button class="btn ${k === x ? 'primary' : ''}" aria-pressed="${k === x}" data-act="rkind" data-id="${x}">${l}</button>`).join('')}</div>
     <span class="row" style="gap:6px"><button class="iconbtn" aria-label="Previous period" data-act="rstep" data-id="-1">‹</button><b>${esc(p.label)}</b><button class="iconbtn" aria-label="Next period" data-act="rstep" data-id="1">›</button></span>
     ${tab === 'statements' ? `<div class="chips" role="group" aria-label="Reporting standard">${['mpers', 'mfrs'].map(x => `<button class="btn ${fw === x ? 'primary' : ''}" aria-pressed="${fw === x}" data-act="rfw" data-id="${x}">${x.toUpperCase()}</button>`).join('')}</div><button class="btn" data-act="print">Save as PDF</button>` : ''}</div>` : '';
-  return tabs + per + ({ statements: repStatements, monthly: repMonthly, budget: repBudget, aging: repAging, sales: repSales, projects: repProjects, assets: repAssets, leases: repLeases, tax: repTax, forecast: repForecast })[tab](fw);
+  return tabs + per + ({ statements: repStatements, monthly: repMonthly, budget: repBudget, aging: repAging, sales: repSales, projects: repProjects, assets: repAssets, leases: repLeases, tax: repTax, sst: repSst, forecast: repForecast })[tab](fw);
 }
 function repStatements(fw) {
   const D = repData(), { p, q } = repPeriod(), H = [p.label, q.label], mf = fw === 'mfrs';
@@ -2016,7 +2160,7 @@ function repStatements(fw) {
     ['Current assets', , , 'h'], R('Trade receivables (note 5)', o => o.ar, 'i'), R('Cash and bank balances', o => o.cash, 'i'), R('Total assets', o => o.assets, 'b'),
     ['Equity', , , 'h'], R(sdn ? 'Share capital' : 'Capital', o => o.capital, 'i'), ...(sdn ? [] : [R('Drawings', o => -o.drawings, 'i')]), R('Retained profits', o => o.retained - (sdn ? o.drawings : 0), 'i'), R('Total equity', o => o.equity, 'b'),
     ...(mf ? [['Non-current liabilities', , , 'h'], R('Lease liabilities (note 7)', o => o.leaseLiab - o.leaseCurrent, 'i')] : []),
-    ['Current liabilities', , , 'h'], R('Trade payables (note 6)', o => o.ap, 'i'), R('Credit cards', o => o.cards, 'i'), R('Borrowings', o => o.loans, 'i'), ...(mf ? [R('Lease liabilities (note 7)', o => o.leaseCurrent, 'i')] : []),
+    ['Current liabilities', , , 'h'], R('Trade payables (note 6)', o => o.ap, 'i'), R('SST payable', o => o.sst, 'i'), R('Credit cards', o => o.cards, 'i'), R('Borrowings', o => o.loans, 'i'), ...(mf ? [R('Lease liabilities (note 7)', o => o.leaseCurrent, 'i')] : []),
     R('Total liabilities', o => o.liabilities, 'b'), R('Total equity and liabilities', o => o.equity + o.liabilities, 'b'), ...(a.diff || b.diff ? [R('Unreconciled difference', o => o.diff, 'b')] : [])]);
   const P = (l, f, st) => [l, f(A), f(B), st];
   html += stmt('pl', 'Statement of profit or loss', H, [P('Revenue', o => o.revenue), P('Cost of sales', o => -o.cos), P('Gross profit', o => o.gross, 'b'), P('Other income', o => o.otherIncome),
@@ -2077,7 +2221,7 @@ function repNotes(D, fw, p, q, a, b) {
   return h + '<p class="muted" style="font-size:12px">Prepared by the app from the shared records. Check the framework and these figures with your accountant before relying on them.</p>';
 }
 function simpleTable(key, title, head, rows, foot) {
-  S.csv[key] = [[title], head].concat(rows.map(r => r.map(v => typeof v === 'number' ? fromCents(v) : v)));
+  (S.csv = S.csv || {})[key] = [[title], head].concat(rows.map(r => r.map(v => typeof v === 'number' ? fromCents(v) : v)));
   return `<section class="card span2"><div class="row spread"><h3>${esc(title)}</h3><button class="btn noprint" data-act="csv" data-id="${key}">CSV</button></div>${rows.length ? `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums"><tr>${head.map((h, i) => `<th style="text-align:${i ? 'right' : 'left'};padding:4px">${esc(h)}</th>`).join('')}</tr>
     ${rows.map(r => `<tr style="border-top:1px solid var(--line)">${r.map((v, i) => `<td style="text-align:${i ? 'right' : 'left'};padding:4px">${typeof v === 'number' ? acct(v) : esc(v)}</td>`).join('')}</tr>`).join('')}</table></div>` : '<p class="empty">Nothing in this period.</p>'}${foot || ''}</section>`;
 }
@@ -2095,6 +2239,24 @@ function repBudget() {
   const hb = rows.map(r => ({ label: r[0], v: r[2], of: r[1], c: r[1] && r[2] > r[1] ? 'neg' : 's2', sub: r[1] ? (r[3] >= 0 ? fmt(fromCents(r[3])) + ' left' : fmt(fromCents(-r[3])) + ' over') + ' · ' + r[4] : 'No budget' }));
   return `<div class="bento">${rows.length ? `<section class="card span2"><h2>Spent against budget · ${esc(p.label)}</h2>${legend([['Spent', 's2'], ['Over budget', 'neg'], ['Budget mark', 'text', 1]])}${hbars(hb)}</section>` : ''}${simpleTable('budget', 'Budget vs actual · ' + p.label, ['Category', 'Budget', 'Actual', 'Left', 'Used'], rows)}</div>`;
 }
+// SST-02: one return per 2-month taxable period, due by the end of the month after it.
+// shortcut: periods run Jan–Feb, Mar–Apr…; a business with other period months reads two returns side by side
+const sstStart = m => addMonths(m, -((+m.slice(5) - 1) % 2));
+function repSst() {
+  const from = sstStart(S.sstRef || monthOf(todayMY())), to = addMonths(from, 1), D = repData(), lastDay = m => dayBefore(addMonths(m, 1) + '-01');
+  const p = { from: from + '-01', to: lastDay(to) }, due = lastDay(addMonths(to, 1));
+  const I = invoices().filter(i => live(i) && issued(i) && i.issueDate >= p.from && i.issueDate <= p.to && toCents(i.tax));
+  const byR = {}; I.forEach(i => { const L = linesOf(i.id), sub = L.reduce((a, l) => a + toCents(l.amount), 0), k = sub ? Math.max(0, sub - toCents(i.discount)) / sub : 0;
+    L.forEach(l => { const r = +l.taxRate || 0, v = Math.round(toCents(l.amount) * k * fxOf(i)) * sgn(i); byR[r] = byR[r] || [0, 0]; byR[r][0] += v; byR[r][1] += Math.round(v * r / 100); }); });
+  const charged = I.reduce((a, i) => a + sgn(i) * toCents(i.tax), 0), paid = sstOwed(D, p.to, p.from) - charged, owed = sstOwed(D, p.to);
+  const billSst = bills().filter(b => b.docStatus !== 'void' && b.billDate >= p.from && b.billDate <= p.to).reduce((a, b) => a + toCents(b.tax), 0);
+  return `<div class="row noprint" style="gap:6px;margin-bottom:12px"><button class="iconbtn" aria-label="Previous period" data-act="sststep" data-id="-2">‹</button><b>${esc(from)} to ${esc(to)}</b><button class="iconbtn" aria-label="Next period" data-act="sststep" data-id="2">›</button></div>
+  <div class="bento"><section class="card"><h2>SST charged</h2><div class="big">${money(fromCents(charged))}</div><p class="muted" style="font-size:13px">On ${I.length} invoice${I.length === 1 ? '' : 's'} and notes · file SST-02 and pay by <b>${esc(due)}</b></p></section>
+  <section class="card"><h2>Paid to Customs in this period</h2><div class="big">${money(fromCents(-paid))}</div><p class="muted" style="font-size:13px">Record a payment as an expense in an "SST payment" category (group: SST paid to Customs).</p></section>
+  <section class="card"><h2>SST still owed (all periods)</h2><div class="big ${owed > 0 ? 'neg' : ''}">${money(fromCents(owed))}</div>${S.settings.sstNo ? `<p class="muted" style="font-size:13px">SST no. ${esc(S.settings.sstNo)}</p>` : '<p class="muted" style="font-size:13px">Add your SST no. in Business profile to charge SST on invoice lines.</p>'}</section>
+  ${simpleTable('sstr', 'SST-02 summary by rate · ' + from + ' to ' + to, ['Rate', 'Taxable value', 'SST'], Object.entries(byR).filter(([r]) => +r).sort((a, b) => a[0] - b[0]).map(([r, v]) => [r + '%', v[0], v[1]]), `<p class="muted" style="font-size:12px">Credit notes are taken off. Values are after invoice discounts, in RM. SST paid on supplier bills in this period: ${fmt(fromCents(billSst))} (a cost, not claimed back).</p>`)}
+  ${simpleTable('ssti', 'Invoices with SST · ' + from + ' to ' + to, ['Document', 'Customer', 'Date', 'Value excl. SST', 'SST'], I.sort((a, b) => a.issueDate.localeCompare(b.issueDate)).map(i => [docName(i) + ' ' + docNo(i), customer(i.customerId).name, i.issueDate, sgn(i) * netOf(i), sgn(i) * toCents(i.tax)]))}</div>`;
+}
 function repAging() {
   const D = repData(), today = todayMY(), ow = owedAt(D, today);
   const by = (list, name) => { const g = {}; list.filter(x => x.bal > 0).forEach(x => { const k = name(x.doc); g[k] = g[k] || [0, 0, 0, 0, 0]; g[k][bucketOf(x.late)] += x.bal; }); return Object.entries(g).map(([k, v]) => [k, ...v, v.reduce((a, b) => a + b, 0)]).sort((a, b) => b[6] - a[6]); };
@@ -2105,7 +2267,7 @@ function repAging() {
 }
 function repSales() {
   const { p } = repPeriod(), I = invoices().filter(i => live(i) && issued(i) && i.issueDate >= p.from && i.issueDate <= p.to), byC = {}, byI = {};
-  I.forEach(i => { const n = customer(i.customerId).name, g = sgn(i); byC[n] = (byC[n] || 0) + g * toCents(inv(i).total); linesOf(i.id).forEach(l => { const k = (S.rows.Items.get(l.itemId) || {}).name || l.description || 'Other'; byI[k] = byI[k] || [0, 0]; byI[k][0] += g * (Number(l.qty) || 0); byI[k][1] += g * toCents(l.amount); }); });
+  I.forEach(i => { const n = customer(i.customerId).name, g = sgn(i); byC[n] = (byC[n] || 0) + g * toCents(inv(i).total); linesOf(i.id).forEach(l => { const k = (S.rows.Items.get(l.itemId) || {}).name || l.description || 'Other'; byI[k] = byI[k] || [0, 0]; byI[k][0] += g * (Number(l.qty) || 0); byI[k][1] += g * Math.round(toCents(l.amount) * fxOf(i)); }); });
   const top = (o, f) => Object.entries(o).map(([k, v]) => ({ label: k, v: f(v) })).sort((a, b) => b.v - a.v).slice(0, 8), tc = top(byC, v => v), ti = top(byI, v => v[1]).map(x => Object.assign(x, { c: 's2' }));
   return `<div class="bento">${tc.length ? `<section class="card"><h2>Top customers · ${esc(p.label)}</h2>${hbars(tc)}</section><section class="card"><h2>Top items · ${esc(p.label)}</h2>${hbars(ti)}</section>` : ''}${simpleTable('salesc', 'Sales by customer · ' + p.label, ['Customer', 'Invoiced'], Object.entries(byC).sort((a, b) => b[1] - a[1]))}
     ${simpleTable('salesi', 'Sales by item · ' + p.label + ' (before invoice discounts)', ['Item', 'Qty', 'Amount'], Object.entries(byI).sort((a, b) => b[1][1] - a[1][1]).map(([k, v]) => [k, String(v[0]), v[1]]))}</div>`;
@@ -2237,7 +2399,7 @@ Object.assign(ACT, {
   editx: id => expenseForm(id), goalerts: () => { location.hash = 'alerts'; }, golog: () => { S.log = null; location.hash = 'log'; },
   logf: id => { S.logFilter = id; render(); }, logreload: () => { S.log = null; render(); },
   restore: async id => { const [t, rid] = id.split(':'), r = S.rows[t].get(rid); if (!confirm('Restore this entry?')) return; await save(t, Object.assign({}, r, { deletedAt: '' })); toast('Restored'); render(); },
-  rtab: id => { S.repTab = id; render(); }, rkind: id => { S.repKind = id; render(); }, rfw: id => { S.repFw = id; render(); },
+  rtab: id => { S.repTab = id; render(); }, sststep: id => { S.sstRef = addMonths(sstStart(S.sstRef || monthOf(todayMY())), +id); render(); }, rkind: id => { S.repKind = id; render(); }, rfw: id => { S.repFw = id; render(); },
   rstep: id => { const { p } = repPeriod(); S.repRef = +id < 0 ? dayBefore(p.from) : dayAfter(p.to); render(); },
   print: () => window.print(), csv: id => downloadCsv(id),
   asset: id => assetForm(id), delasset: async (_, b) => { const id = b.closest('form').elements.id.value; if (!confirm('Delete this asset and its purchase / sale entries?')) return; const a = S.rows.FixedAssets.get(id); await assetTx(a, 'assetBuy', null); await assetTx(a, 'assetSell', null); await save('FixedAssets', Object.assign({}, a, { deletedAt: new Date().toISOString() })); dlg.close(); toast('Deleted'); },
@@ -2370,19 +2532,23 @@ function viewBank() {
     <label for="bk-acc">Account</label><select id="bk-acc" data-bankacc>${opt(A, B.acc)}</select>
     <label class="btn" style="display:inline-flex;align-items:center;margin-top:10px;color:var(--text)">Choose CSV file<input type="file" accept=".csv,text/csv,text/plain" name="bankcsv" class="hide"></label>${B.err ? `<p class="neg" role="alert">${esc(B.err)}</p>` : ''}</section>
   ${L ? `<section class="card span2"><h2>${L.filter(l => l.match).length} of ${L.length} lines matched · ${esc(from)} to ${esc(to)}</h2><ul class="list">${L.map((l, i) => `<li><span aria-hidden="true">${l.match ? '✅' : '⚠️'}</span><span class="grow">${esc(l.desc || '—')}<br><span class="muted" style="font-size:13px">${esc(l.date)}${l.match ? '' : ' · not in the app'}</span></span><b class="${l.amt > 0 ? 'pos' : ''}">${fmt(fromCents(l.amt))}</b>${l.match ? '' : `<button class="btn" data-act="bankadd" data-id="${i}">Add</button>`}</li>`).join('')}</ul></section>
-  <section class="card span2"><h2>In the app but not on the statement</h2>${extra.length ? `<ul class="list">${extra.map(txRow).join('')}</ul>` : '<p class="muted">None.</p>'}</section>` : ''}</div>`;
+  <section class="card span2"><h2>In the app but not on the statement</h2>${extra.length ? `<ul class="list">${extra.map(txRow).join('')}</ul>` : '<p class="muted">None.</p>'}</section>` : ''}
+  <section class="card span2"><h2>Bank rules</h2><form id="rulesform"><p class="muted" style="font-size:13px;margin-top:0">One rule per line: a word from the bank text = a category name. When you add a bank line, or type a shop, the first rule that matches picks the category.</p>
+    <label for="bk-rules">Rules</label><textarea id="bk-rules" name="bankRules" rows="5" placeholder="grab = Transport&#10;tnb = Utilities&#10;shopee pay = Sales" ${S.me && S.me.role !== 'owner' ? 'readonly' : ''}>${esc(S.settings.bankRules || '')}</textarea>
+    ${S.me && S.me.role !== 'owner' ? '<p class="muted">Only the owner can change the rules.</p>' : '<button class="btn primary" style="margin-top:10px">Save rules</button>'}</form></section></div>`;
 }
 function bankAdd(i) {
   const B = S.bank, l = B.lines[+i];
-  if (l.amt < 0) return expenseForm(null, false, { amount: fromCents(-l.amt), date: l.date, shop: l.desc.slice(0, 60), accountId: B.acc, note: 'From bank statement' });
-  incomeForm({ amount: fromCents(l.amt), date: l.date, shop: l.desc.slice(0, 60), accountId: B.acc });
+  const rc = kind => ruleCat(S.settings.bankRules, l.desc, all('Categories'), kind);
+  if (l.amt < 0) return expenseForm(null, false, { amount: fromCents(-l.amt), date: l.date, shop: l.desc.slice(0, 60), accountId: B.acc, note: 'From bank statement', categoryId: rc('expense') });
+  incomeForm({ amount: fromCents(l.amt), date: l.date, shop: l.desc.slice(0, 60), accountId: B.acc, categoryId: rc('income') });
 }
 function incomeForm(pre) {
   const C = alive('Categories').filter(c => c.kind === 'income');
   openDlg(`<form id="incform"><h3 id="dlgtitle">Money in</h3><p class="muted" style="font-size:13px">For a payment against an invoice, use Receive payment instead, so the invoice is marked paid.</p>
     <label for="n-a">Amount (RM)</label><input id="n-a" class="amount" name="amount" inputmode="decimal" required value="${pre.amount || ''}">
     <label for="n-d">Date</label><input id="n-d" type="date" name="date" required value="${esc(pre.date || todayMY())}"><label for="n-s">From</label><input id="n-s" name="shop" value="${esc(pre.shop || '')}">
-    <label for="n-c">Category</label><select id="n-c" name="categoryId">${opt(C, salesCat())}</select><label for="n-acc">Into account</label><select id="n-acc" name="accountId">${opt(accounts(), pre.accountId)}</select>
+    <label for="n-c">Category</label><select id="n-c" name="categoryId">${opt(C, pre.categoryId || salesCat())}</select><label for="n-acc">Into account</label><select id="n-acc" name="accountId">${opt(accounts(), pre.accountId)}</select>
     <div class="row" style="margin-top:18px;gap:8px"><button type="button" class="btn" data-act="receive">It is an invoice payment</button><span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
 async function stmtDlg(id, month) {
@@ -2419,7 +2585,7 @@ Object.assign(ACT, {
 
 /* ================= events ================= */
 document.addEventListener('click', e => {
-  const b = e.target.closest('[data-act],[data-go],[data-edit],[data-acct],[data-cat],[data-month],[data-theme]'); if (!b) return;
+  const b = e.target.closest('[data-act],[data-go],[data-edit],[data-acct],[data-cat],[data-month],button[data-theme]'); if (!b) return;   // button only: <html> carries data-theme too
   const a = b.dataset.act, form = b.closest('form'), id = form && form.elements.id && form.elements.id.value;
   if (ACT[a]) return ACT[a](b.dataset.id, b);
   if (b.dataset.go) location.hash = b.dataset.go;
@@ -2449,14 +2615,18 @@ function autoCat(sel, id) {
   sel.value = id; sel.dataset.auto = '1'; const l = document.querySelector(`label[for="${sel.id}"]`); if (l && !l.querySelector('.pill')) l.insertAdjacentHTML('beforeend', ' <span class="pill p-lav">Same as last time</span>');
 }
 document.addEventListener('input', e => {
-  if (e.target.id === 'f-shop') autoCat($('#f-cat'), guessCat(txs(), [], e.target.value));
+  if (e.target.id === 'f-shop') autoCat($('#f-cat'), ruleCat(S.settings.bankRules, e.target.value, all('Categories'), 'expense') || guessCat(txs(), [], e.target.value));
   if (e.target.id === 'f-cat' || e.target.id === 'b-cat') delete e.target.dataset.auto;
 });
 document.addEventListener('change', async e => {
   if (e.target.id === 'c-kind') $('#c-group').innerHTML = groupOpts(e.target.value);
+  if (e.target.dataset.cur) { const p = e.target.dataset.cur, c = e.target.value; $('#' + p + '-fxw').hidden = c === 'MYR'; $('#' + p + '-fxl').textContent = '1 ' + c + ' = RM'; docTotal(); }
+  if (e.target.name === 'taxRate') docTotal();
   if (e.target.id === 'b-sup') autoCat($('#b-cat'), guessCat([], bills(), '', e.target.value));
   if (e.target.name === 'logofile' && e.target.files[0]) return setLogo(e.target.files[0]);
   if (e.target.name === 'qrfile' && e.target.files[0]) return setLogo(e.target.files[0], 'qr');
+  if (e.target.dataset.mp) { S.mp = Object.assign({}, S.mp, { [e.target.dataset.mp]: e.target.value }); return render(); }
+  if (e.target.name === 'mpcsv' && e.target.files[0]) { const M = Object.assign({}, S.mp, { acc: (S.mp || {}).acc || $('#mp-acc').value, err: '', res: null }); try { M.res = parsePayoutCsv(await e.target.files[0].text()); if (!M.res.days.length) throw new Error('No dated lines with an amount found'); } catch (x) { M.err = x.message; } S.mp = M; return render(); }
   if (e.target.matches('[data-bankacc]')) { S.bank = Object.assign({}, S.bank, { acc: e.target.value }); return render(); }
   if (e.target.name === 'bankcsv' && e.target.files[0]) { const acc = $('#bk-acc').value; try { S.bank = { acc, lines: parseBankCsv(await e.target.files[0].text()) }; } catch (x) { S.bank = { acc, err: x.message }; } return render(); }
   if (!['cam', 'file'].includes(e.target.name) || !e.target.files[0]) return;
@@ -2467,7 +2637,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 'remmsg') { $('#remgo').href = 'https://wa.me/' + e.target.dataset.phone + '?text=' + encodeURIComponent(e.target.value); return; }
   if (e.target.closest('#billform') && ['supplierId', 'billDate'].includes(e.target.name)) { const p = S.rows.Suppliers.get($('#b-sup').value); if (p) $('#b-due').value = addDays($('#b-date').value, +p.terms || 0); }
   if (!e.target.closest('#docform')) return;
-  if (e.target.name === 'desc') { const it = alive('Items').find(x => x.name === e.target.value), p = e.target.closest('.line').querySelector('[name=price]'); if (it && !p.value) p.value = toCents(it.unitPrice) / 100; }
+  if (e.target.name === 'desc') { const it = alive('Items').find(x => x.name === e.target.value), p = e.target.closest('.line').querySelector('[name=price]'); if (it && !p.value) p.value = toCents(it.unitPrice) / 100; const t = e.target.closest('.line').querySelector('select[name=taxRate]'); if (it && t && it.taxRate !== '' && it.taxRate != null) { t.value = String(+it.taxRate); } docTotal(); }
   if (e.target.name === 'customerId' || e.target.name === 'issueDate') { const c = S.rows.Customers.get($('#d-cust').value), due = $('#docform [name=dueDate]'); if (c && due) due.value = addDays($('#d-iss').value, +c.terms || +(S.settings.defaultTerms || 14)); }
   docTotal();
 });
@@ -2476,7 +2646,7 @@ document.addEventListener('submit', async e => {
   if (which === 'txform') return saveExpense(f);
   if (which === 'docform') return saveDoc(f, (e.submitter && e.submitter.value) || 'sent');
   if (which === 'payform') return savePay(f);
-  if (which === 'profform') return saveProfile(f);
+  if (which === 'profform' || which === 'rulesform') return saveProfile(f);
   if (which === 'bizform') return saveBiz(f);
   if (which === 'creditform') return saveCredit(f);
   if (which === 'workform') return saveWork(f);
@@ -2502,8 +2672,13 @@ document.addEventListener('submit', async e => {
   if (which === 'recform') { const amt = num(d.amount); if (!(amt > 0)) return toast('Enter an amount above 0'); if (d.endDate && d.endDate < d.nextDate) return toast('End date is before the next date');
     await save('Recurring', Object.assign({}, d.id ? S.rows.Recurring.get(d.id) : {}, { name: d.name.trim(), kind: d.kind, amount: fromCents(toCents(amt)), frequency: d.frequency, nextDate: d.nextDate, endDate: d.endDate, anchorDay: +d.nextDate.slice(8), categoryId: d.categoryId, accountId: d.accountId })); }
   if (which === 'partyform') { if (d.terms !== '' && !(+d.terms >= 0)) return toast('Terms must be 0 or more days'); await save(d.table, Object.assign({}, d.id ? S.rows[d.table].get(d.id) : {}, { name: d.name.trim(), phone: d.phone.replace(/[^\d+]/g, ''), email: d.email.trim(), address: d.address.trim(), terms: +d.terms || 0, tin: d.tin.trim(), regNo: d.regNo.trim() })); }
-  if (which === 'itemform') { const p = num(d.unitPrice); if (!(p >= 0)) return toast('Price must be a number'); await save('Items', Object.assign({}, d.id ? S.rows.Items.get(d.id) : {}, { name: d.name.trim(), unitPrice: fromCents(toCents(p)), kind: d.kind, active: d.active ? 'true' : 'false', trackStock: d.trackStock ? 'true' : 'false', openingQty: d.openingQty === '' ? '' : num(d.openingQty), costPrice: d.costPrice === '' ? '' : fromCents(toCents(num(d.costPrice))), reorderLevel: d.reorderLevel === '' ? '' : num(d.reorderLevel) })); }
+  if (which === 'itemform') { const p = num(d.unitPrice); if (!(p >= 0)) return toast('Price must be a number'); await save('Items', Object.assign({}, d.id ? S.rows.Items.get(d.id) : {}, 'taxRate' in d ? { taxRate: d.taxRate === '' ? '' : num(d.taxRate) } : {}, { name: d.name.trim(), unitPrice: fromCents(toCents(p)), kind: d.kind, active: d.active ? 'true' : 'false', trackStock: d.trackStock ? 'true' : 'false', openingQty: d.openingQty === '' ? '' : num(d.openingQty), costPrice: d.costPrice === '' ? '' : fromCents(toCents(num(d.costPrice))), reorderLevel: d.reorderLevel === '' ? '' : num(d.reorderLevel) })); }
   if (which === 'accform') { const ob = Number(String(d.openingBalance).replace(',', '.')); if (!isFinite(ob)) return toast('Opening balance must be a number'); await save('Accounts', Object.assign({}, d.id ? S.rows.Accounts.get(d.id) : {}, { name: d.name.trim(), type: d.type, openingBalance: fromCents(toCents(ob)), order: +d.order || 0 })); }
+  if (which === 'countform') { const n = String(d.counted).trim(), v = Number(n.replace(/,/g, '')), counted = toCents(v), diff = counted - +d.book;
+    if (n === '' || !(v >= 0)) return toast('Enter what you counted');
+    if (diff) { const c = diff < 0 ? await catNamed('Cash shortage', 'expense', 'other') : await catNamed('Cash overage', 'income', 'otherIncome');
+      await save('Transactions', { kind: diff < 0 ? 'expense' : 'income', amount: fromCents(Math.abs(diff)), date: d.date, accountId: d.accountId, categoryId: c.id, shop: 'Cash count', note: 'Expected ' + fmt(fromCents(+d.book)) + ', counted ' + fmt(fromCents(counted)) }); }
+    dlg.close(); return toast(diff ? (diff < 0 ? 'Short ' : 'Over ') + fmt(fromCents(Math.abs(diff))) + ' recorded' : 'Count matches'); }
   if (which === 'catform') await save('Categories', Object.assign({}, d.id ? S.rows.Categories.get(d.id) : {}, { name: d.name.trim(), kind: d.kind, group: d.group }));
   dlg.close(); toast('Saved');
 });
