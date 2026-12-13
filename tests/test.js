@@ -122,6 +122,8 @@ assert.ok(plm.impair > pl.impair, 'MFRS adds expected credit loss on overdue inv
     lines: [{ invoiceId: 'i', itemId: 'a', qty: 6 }, { invoiceId: 'c', itemId: 'a', qty: 2 }, { invoiceId: 'd', itemId: 'a', qty: 9 }, { invoiceId: 'i', itemId: 'b', qty: 1 }] };
   assert.deepStrictEqual(J(A.stockLevels(K)), { a: { qty: 15, avg: 300, value: 4500 } }, 'stock: 10 + 10 − 1 − 6 sold + 2 returned; draft ignored; avg cost RM 3');
   assert.strictEqual(A.stockLevels(K, '2026-02-15').a.qty, 19, 'stock as at a date'); }
+{ const ap = A.owedAt({ invoices: [], bills: [{ id: 'b1', billDate: '2026-01-01', total: 200 }], txs: [{ kind: 'expense', billId: 'b1', amount: 50, date: '2026-01-05' }, { kind: 'expense', billId: 'b1', amount: 20, date: '2026-01-06', deletedAt: 'x' }, { kind: 'expense', billId: 'b1', amount: 30, date: '2026-02-01' }, { kind: 'income', billId: 'b1', amount: 99, date: '2026-01-05' }] }, '2026-01-31').ap;
+  assert.strictEqual(ap[0].bal, 15000, 'bill owed: only live bill payments up to the date count'); }
 assert.deepStrictEqual([A.workValue({ type: 'time', hours: 1.5, rate: 80 }), A.workValue({ type: 'trip', km: 42.5, rate: 0.6 }), A.workValue({ type: 'trip', hours: 3, rate: 1 })], [12000, 2550, 0], 'time and mileage value');
 { const P = (e, s, o) => J(A.payCalc(e * 100, (s == null ? e : s) * 100, o));
   assert.deepStrictEqual(P(3000), { epfEe: 33000, epfEr: 39000, socsoEe: 1475, socsoEr: 5165, eisEe: 590, eisEr: 590 }, 'RM 3,000: EPF band 2,980.01-3,000; SOCSO band 2,900.01-3,000');
