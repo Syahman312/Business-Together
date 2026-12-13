@@ -7,7 +7,7 @@
 // Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-15.1';
+const VERSION = '2026-12-16.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -19,11 +19,11 @@ const TABLES = {
   Transactions: ['date', 'kind', 'amount', 'accountId', 'toAccountId', 'categoryId', 'partyId', 'shop', 'note', 'fileId', 'fileUrl', 'invoiceId', 'billId', 'recurringId', 'ledgerRef', 'assetId', 'creditId', 'receiptNo', 'project'],   // creditId: a credit note used up by a 'credit' or 'refund' row
   Customers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo'],
   Suppliers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo'],
-  Items: ['name', 'unitPrice', 'kind', 'active', 'trackStock', 'reorderLevel', 'costPrice', 'openingQty'],
-  Invoices: ['number', 'customerId', 'issueDate', 'dueDate', 'subtotal', 'discount', 'total', 'paid', 'docStatus', 'pdfFileId', 'lastReminderAt', 'reminderCount', 'doubtful', 'docType', 'refId', 'quoteId', 'project'],   // docType: '' invoice, 'debit' or 'credit' note; refId: the invoice a note is for
-  InvoiceLines: ['invoiceId', 'itemId', 'description', 'qty', 'unitPrice', 'amount'],   // invoiceId may also be a quote's id
-  Quotes: ['number', 'customerId', 'issueDate', 'dueDate', 'validUntil', 'subtotal', 'discount', 'total', 'docStatus', 'convertedInvoiceId'],
-  Bills: ['number', 'supplierId', 'billDate', 'dueDate', 'total', 'paid', 'docStatus', 'fileId', 'categoryId', 'note', 'fileUrl', 'project'],
+  Items: ['name', 'unitPrice', 'kind', 'active', 'trackStock', 'reorderLevel', 'costPrice', 'openingQty', 'taxRate'],
+  Invoices: ['number', 'customerId', 'issueDate', 'dueDate', 'subtotal', 'discount', 'total', 'paid', 'docStatus', 'pdfFileId', 'lastReminderAt', 'reminderCount', 'doubtful', 'docType', 'refId', 'quoteId', 'project', 'tax', 'currency', 'fxRate', 'fxTotal'],   // docType: '' invoice, 'debit' or 'credit' note; refId: the invoice a note is for
+  InvoiceLines: ['invoiceId', 'itemId', 'description', 'qty', 'unitPrice', 'amount', 'taxRate'],   // invoiceId may also be a quote's id
+  Quotes: ['number', 'customerId', 'issueDate', 'dueDate', 'validUntil', 'subtotal', 'discount', 'total', 'docStatus', 'convertedInvoiceId', 'tax', 'currency', 'fxRate', 'fxTotal'],
+  Bills: ['number', 'supplierId', 'billDate', 'dueDate', 'total', 'paid', 'docStatus', 'fileId', 'categoryId', 'note', 'fileUrl', 'project', 'tax', 'currency', 'fxRate', 'fxTotal'],
   Recurring: ['name', 'kind', 'amount', 'accountId', 'categoryId', 'frequency', 'nextDate', 'endDate', 'anchorDay'],   // anchorDay: day of month to keep, e.g. 31 → 30 Apr, 31 May
   Targets: ['month', 'type', 'categoryId', 'amount'],
   FixedAssets: ['name', 'purchaseDate', 'cost', 'accountId', 'lifeMonths', 'residual', 'disposalDate', 'disposalAmount', 'disposalAccountId', 'note', 'caClass'],
@@ -39,8 +39,8 @@ const PLAIN = { Members: ['email', 'name', 'role', 'active', 'share'], Log: ['at
 const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes', 'WorkLogs', 'StockMoves', 'Employees', 'Payslips'];
 // Settings keys anyone signed in may read; only the owner may change them
 const PROFILE = ['businessName', 'businessType', 'nature', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
-  'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal', 'taxRate', 'mileageRate', 'hourlyRate'];
-const NUMBERS = ['openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay', 'cost', 'lifeMonths', 'residual', 'disposalAmount', 'monthlyPayment', 'rate', 'hours', 'km', 'unitCost', 'reorderLevel', 'costPrice', 'openingQty', 'salary', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net'];
+  'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal', 'taxRate', 'mileageRate', 'hourlyRate', 'bankRules', 'sstRate'];
+const NUMBERS = ['tax', 'fxTotal', 'taxRate', 'openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay', 'cost', 'lifeMonths', 'residual', 'disposalAmount', 'monthlyPayment', 'rate', 'hours', 'km', 'unitCost', 'reorderLevel', 'costPrice', 'openingQty', 'salary', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net'];
 const cols = t => COMMON.concat(TABLES[t]);
 
 /* ---------------- entry points ---------------- */
@@ -482,10 +482,16 @@ function docOf(c, touched) {
 }
 // Totals and status come from the lines and payments, never from what a phone sent,
 // so two phones recording payments offline still add up.
+// same rule as docState() in index.html: SST per line (a discount lowers it in proportion); lines in the document's currency,
+// total and tax kept in RM at the document's rate (fxRate is text: 4+ decimals), fxTotal in that currency
+function docTax(lines, discount) {
+  const c = v => Math.round((Number(v) || 0) * 100), sub = lines.reduce((s, l) => s + c(l.amount), 0), raw = lines.reduce((s, l) => s + Math.round(c(l.amount) * (Number(l.taxRate) || 0) / 100), 0);
+  return sub ? Math.round(raw * Math.max(0, sub - c(discount)) / sub) : 0;
+}
 function docState(doc, lines, payments, isQuote) {
-  const c = v => Math.round((Number(v) || 0) * 100);
-  const sub = lines.reduce((s, l) => s + c(l.amount), 0), total = Math.max(0, sub - c(doc.discount)), paid = payments.reduce((s, t) => s + c(t.amount), 0);
-  const o = { subtotal: sub / 100, total: total / 100 };
+  const c = v => Math.round((Number(v) || 0) * 100), fgn = !!doc.currency && doc.currency !== 'MYR', fx = fgn ? Number(doc.fxRate) || 1 : 1;
+  const sub = lines.reduce((s, l) => s + c(l.amount), 0), tax = docTax(lines, doc.discount), own = Math.max(0, sub - c(doc.discount)) + tax, total = Math.round(own * fx), paid = payments.reduce((s, t) => s + c(t.amount), 0);
+  const o = { subtotal: sub / 100, tax: Math.round(tax * fx) / 100, total: total / 100, fxTotal: fgn ? own / 100 : '' };
   if (isQuote) return o;
   o.paid = paid / 100;
   o.docStatus = doc.docStatus === 'draft' || doc.docStatus === 'void' ? doc.docStatus : total > 0 && paid >= total ? 'paid' : paid > 0 ? 'partPaid' : 'sent';
@@ -597,9 +603,12 @@ function docHtml(d, s, cu, lines, pays, isQ, o) {
   o = o || {}; const DO = o.mode === 'do', CN = !isQ && d.docType === 'credit', bill = !isQ && !DO && !CN;
   const title = isQ ? 'QUOTATION' : DO ? 'DELIVERY ORDER' : CN ? 'CREDIT NOTE' : d.docType === 'debit' ? 'DEBIT NOTE' : 'INVOICE';
   const e = v => String(v == null ? '' : v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const m = v => 'RM ' + (Number(v) || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  // a foreign-currency document shows its own currency; payments (kept in RM) are turned back at the document's rate
+  const fgn = !!d.currency && d.currency !== 'MYR', fx = fgn ? Number(d.fxRate) || 1 : 1, cur = fgn ? e(d.currency) + ' ' : 'RM ';
+  const m = v => cur + (Number(v) || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const dt = v => v ? Utilities.formatDate(new Date(v + 'T00:00:00'), TZ, 'd MMM yyyy') : '';
-  const paid = pays.reduce((a, t) => a + (Number(t.amount) || 0), 0), due = Math.max(0, (Number(d.total) || 0) - paid);
+  const tax = docTax(lines, d.discount) / 100, total = fgn ? Number(d.fxTotal) || 0 : Number(d.total) || 0;
+  const paid = Math.round(pays.reduce((a, t) => a + (Number(t.amount) || 0), 0) / fx * 100) / 100, due = Math.max(0, Math.round((total - paid) * 100) / 100);
   const nl = v => e(v).replace(/\n/g, '<br>');
   return '<html><body style="font-family:Arial,sans-serif;font-size:11pt;color:#111;margin:30px">' +
     '<table width="100%"><tr><td valign="top">' + logoTag(s) + '<b style="font-size:16pt">' + e(s.businessName) + '</b><br>' + (s.ssmNo ? 'Reg. no: ' + e(s.ssmNo) + '<br>' : '') + nl(s.address) +
@@ -612,10 +621,12 @@ function docHtml(d, s, cu, lines, pays, isQ, o) {
       '</table><table width="100%" style="margin-top:60px"><tr><td>Delivered by: ____________________</td><td align="right">Received in good order by: ____________________</td></tr><tr><td></td><td align="right">Name / IC / date: ____________________</td></tr></table>' +
       '<p style="color:#777;font-size:9pt">Computer-generated delivery order.</p></body></html>' :
     '<table width="100%" cellpadding="6" style="border-collapse:collapse"><tr style="background:#eee"><th align="left">Description</th><th align="right">Qty</th><th align="right">Unit price</th><th align="right">Amount</th></tr>' +
-    lines.map(l => '<tr style="border-bottom:1px solid #ddd"><td>' + e(l.description) + '</td><td align="right">' + e(l.qty) + '</td><td align="right">' + m(l.unitPrice) + '</td><td align="right">' + m(l.amount) + '</td></tr>').join('') +
+    lines.map(l => '<tr style="border-bottom:1px solid #ddd"><td>' + e(l.description) + (Number(l.taxRate) ? ' <span style="color:#555;font-size:9pt">(SST ' + e(Number(l.taxRate)) + '%)</span>' : '') + '</td><td align="right">' + e(l.qty) + '</td><td align="right">' + m(l.unitPrice) + '</td><td align="right">' + m(l.amount) + '</td></tr>').join('') +
     '<tr><td colspan="3" align="right">Subtotal</td><td align="right">' + m(d.subtotal) + '</td></tr>' +
     (Number(d.discount) ? '<tr><td colspan="3" align="right">Discount</td><td align="right">-' + m(d.discount) + '</td></tr>' : '') +
-    '<tr><td colspan="3" align="right"><b>Total</b></td><td align="right"><b>' + m(d.total) + '</b></td></tr>' +
+    (tax ? '<tr><td colspan="3" align="right">SST</td><td align="right">' + m(tax) + '</td></tr>' : '') +
+    '<tr><td colspan="3" align="right"><b>Total</b></td><td align="right"><b>' + m(total) + '</b></td></tr>' +
+    (fgn ? '<tr><td colspan="4" align="right" style="color:#555;font-size:9pt">Rate 1 ' + e(d.currency) + ' = RM ' + e(d.fxRate) + ' · total RM ' + (Number(d.total) || 0).toFixed(2) + '</td></tr>' : '') +
     (isQ ? '' : CN ? (paid ? '<tr><td colspan="3" align="right">Used or refunded</td><td align="right">-' + m(paid) + '</td></tr>' : '') + '<tr><td colspan="3" align="right"><b>Credit left</b></td><td align="right"><b>' + m(due) + '</b></td></tr>'
       : (paid ? '<tr><td colspan="3" align="right">Paid</td><td align="right">-' + m(paid) + '</td></tr>' : '') + '<tr><td colspan="3" align="right"><b>Balance due</b></td><td align="right"><b>' + m(due) + '</b></td></tr>') +
     '</table>' + (bill && s.bankDetails ? '<p><b>Payment details</b><br>' + nl(s.bankDetails) + '</p>' : '') + (bill && due > 0 ? qrTag(s) : '') + (s.invoiceNote && !CN ? '<p>' + nl(s.invoiceNote) + '</p>' : '') +
@@ -717,6 +728,45 @@ function postRecurring() {
     return 'Posted ' + posted;
   } finally { lock.releaseLock(); }
 }
+/* ---------------- bills by email: forward a supplier's bill to you+bills@… ---------------- */
+// Run installBillMail() once (it asks for Gmail permission). Every 15 minutes, unread mail sent to the +bills address
+// with a PDF or photo becomes a bill waiting for your OK, the file saved in Drive › Bills. Mail with no file is just marked read.
+function installBillMail() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'billInbox').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('billInbox').timeBased().everyMinutes(15).create();
+  const alias = billAlias(); setSetting('billMail', alias); return 'Forward bills to ' + alias;
+}
+function plusDays(date, n) { const [y, m, d] = date.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); }
+function billAlias() { return Session.getEffectiveUser().getEmail().replace('@', '+bills@'); }
+// "Kedai Ali <ali@x.my>" → { name, email }
+function sender(from) { const m = String(from || '').match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>/); return m ? { name: m[1].trim() || m[2], email: m[2].trim().toLowerCase() } : { name: String(from).trim(), email: String(from).trim().toLowerCase() }; }
+function billInbox() {
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return 'busy';
+  try {
+    const ss = book(), cache = {}, now = new Date().toISOString(), sys = { email: 'email', role: 'owner' }, P = readTable(ss, 'Suppliers', cache), B = readTable(ss, 'Bills', cache);
+    const label = GmailApp.getUserLabelByName('Bills added') || GmailApp.createLabel('Bills added');
+    let made = 0;
+    GmailApp.search('to:' + billAlias() + ' is:unread', 0, 20).forEach(th => { th.getMessages().filter(m => m.isUnread()).forEach(m => {
+      const files = m.getAttachments({ includeInlineImages: false }).filter(a => /^(application\/pdf|image\/(jpeg|png|webp))$/.test(a.getContentType()));
+      if (files.length) {
+        const who = sender(m.getFrom()), date = Utilities.formatDate(m.getDate(), TZ, 'yyyy-MM-dd');
+        let sup = P.list.find(x => !x.deletedAt && (String(x.email).toLowerCase() === who.email || String(x.name).toLowerCase() === who.name.toLowerCase()));
+        if (!sup) { sup = { id: Utilities.getUuid(), createdAt: now, createdBy: 'email', updatedAt: now, updatedBy: 'email', deletedAt: '', status: 'approved', syncedAt: now, name: who.name.slice(0, 80), email: who.email, terms: 30 }; writeRow(ss, 'Suppliers', P, sup); P.list.push(sup); }
+        let read = {}; try { read = typeof Drive === 'undefined' ? {} : ocrBlob(files[0].copyBlob()); } catch (x) {}
+        const saved = files.map(a => monthFolder('Bills', date).createFile(a.copyBlob().setName(billName(date, sup.name, a.getName().split('.').pop() || 'pdf'))));
+        const last = B.list.filter(b => b.supplierId === sup.id && b.categoryId && !b.deletedAt).sort((a, b) => String(b.billDate).localeCompare(a.billDate))[0];
+        const bd = read.date || date, row = { id: Utilities.getUuid(), createdAt: now, createdBy: 'email', updatedAt: now, updatedBy: 'email', deletedAt: '', status: 'pending', syncedAt: now,
+          supplierId: sup.id, billDate: bd, dueDate: plusDays(bd, +sup.terms || 30), total: read.amount || 0, paid: 0, docStatus: 'open', categoryId: last ? last.categoryId : '',
+          note: ('From email: ' + m.getSubject()).slice(0, 180) + (read.amount ? '' : ' · type the amount') + (saved.length > 1 ? ' · ' + saved.length + ' files in Drive' : ''), fileId: saved[0].getId(), fileUrl: saved[0].getUrl() };
+        writeRow(ss, 'Bills', B, row); B.list.push(row);
+        log(ss, sys, 'server', 'create', 'Bills', row.id, 'Bill from email: ' + who.name + (read.amount ? ' RM ' + Number(read.amount).toFixed(2) : ''), null, row);
+        made++;
+      }
+      m.markRead();
+    }); th.addLabel(label); });
+    return 'Bills made: ' + made;
+  } finally { lock.releaseLock(); }
+}
 function installTriggers() {
   const want = { postRecurring: 6, purgeDeleted: 3, dailyDigest: 8, ledgerDaily: 7 };
   ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() in want || t.getHandlerFunction() === 'pushLedger').forEach(t => ScriptApp.deleteTrigger(t));
@@ -752,10 +802,13 @@ function dailyDigest() {
 function ocr(req) {
   if (!/^image\/(jpeg|png|webp)$/.test(req.mime || '')) return { ok: true, fields: {} };
   if (typeof Drive === 'undefined') throw new Error('Receipt reading is off: add the Drive API service in Apps Script');
-  const blob = Utilities.newBlob(Utilities.base64Decode(req.data), req.mime, 'ocr.jpg');
+  return { ok: true, fields: ocrBlob(Utilities.newBlob(Utilities.base64Decode(req.data), req.mime, 'ocr.jpg')) };
+}
+// Drive turns a photo or PDF into text; the receipt reader picks out amount, date and shop
+function ocrBlob(blob) {
   const f = Drive.Files.create ? Drive.Files.create({ name: 'ocr-tmp', mimeType: 'application/vnd.google-apps.document' }, blob, { ocrLanguage: 'en' })
     : Drive.Files.insert({ title: 'ocr-tmp', mimeType: 'application/vnd.google-apps.document' }, blob, { ocr: true, ocrLanguage: 'en' });   // Drive API v2
-  try { return { ok: true, fields: parseReceipt(DocumentApp.openById(f.id).getBody().getText()) }; }
+  try { return parseReceipt(DocumentApp.openById(f.id).getBody().getText()); }
   finally { try { DriveApp.getFileById(f.id).setTrashed(true); } catch (x) {} }
 }
 const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, mei: 5, jun: 6, jul: 7, aug: 8, ogo: 8, sep: 9, oct: 10, okt: 10, nov: 11, dec: 12, dis: 12 };
@@ -843,6 +896,10 @@ function testCore() {
   st = docState(inv, L, [{ amount: 40 }], false); a(st.paid === 40 && st.docStatus === 'partPaid', 'part paid');
   st = docState(inv, L, [{ amount: 40 }, { amount: 50.3 }], false); a(st.docStatus === 'paid', 'two payments settle it');
   a(docState({ docStatus: 'draft' }, L, [], false).docStatus === 'draft', 'draft stays draft');
+  a(sender('"Kedai Ali" <Ali@X.my>').email === 'ali@x.my' && sender('Kedai Ali <a@x.my>').name === 'Kedai Ali' && sender('b@y.my').email === 'b@y.my', 'email sender');
+  a(plusDays('2026-12-15', 30) === '2027-01-14', 'due date from terms');
+  st = docState({ discount: 15, currency: 'USD', fxRate: '4.5', docStatus: 'sent' }, [{ amount: 100, taxRate: 8 }, { amount: 50, taxRate: 0 }], [], false);
+  a(st.subtotal === 150 && st.fxTotal === 142.2 && st.total === 639.9 && st.tax === 32.4, 'SST after discount, USD invoice kept in RM');
   a(docState({ docStatus: 'void' }, L, [{ amount: 5 }], false).docStatus === 'void', 'void stays void');
   a(billName('2026-12-12', 'Supplier Y', 'pdf') === 'BILL_SupplierY_2026-12-12.pdf', 'bill file name');
   a(addPeriod('2026-01-31', 'monthly', 31) === '2026-02-28' && addPeriod('2026-02-28', 'monthly', 31) === '2026-03-31', 'month end kept');

@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt,guessCat,projectTotals,stockLevels,workValue,payCalc,pcbMtd})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt,guessCat,ruleCat,parsePayoutCsv,projectTotals,stockLevels,workValue,payCalc,pcbMtd})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
@@ -122,6 +122,21 @@ assert.ok(plm.impair > pl.impair, 'MFRS adds expected credit loss on overdue inv
     lines: [{ invoiceId: 'i', itemId: 'a', qty: 6 }, { invoiceId: 'c', itemId: 'a', qty: 2 }, { invoiceId: 'd', itemId: 'a', qty: 9 }, { invoiceId: 'i', itemId: 'b', qty: 1 }] };
   assert.deepStrictEqual(J(A.stockLevels(K)), { a: { qty: 15, avg: 300, value: 4500 } }, 'stock: 10 + 10 − 1 − 6 sold + 2 returned; draft ignored; avg cost RM 3');
   assert.strictEqual(A.stockLevels(K, '2026-02-15').a.qty, 19, 'stock as at a date'); }
+{ const cats = [{ id: 'tr', name: 'Transport', kind: 'expense' }, { id: 'ut', name: 'Utilities', kind: 'expense' }, { id: 'sa', name: 'Sales', kind: 'income' }], R = 'grab = Transport\nTNB = utilities\nbad line\nshopee = Sales\nx = Nope';
+  assert.deepStrictEqual(['GRAB*RIDE 123', 'tnb bill', 'SHOPEE PAY', 'SHOPEE PAY', 'x', 'kfc'].map((t, i) => A.ruleCat(R, t, cats, i === 2 ? 'income' : 'expense')), ['tr', 'ut', 'sa', '', '', ''], 'bank rules: word in text, case ignored, kind and unknown names respected'); }
+{ const st = A.docState({ discount: 15, currency: 'USD', fxRate: '4.5', docStatus: 'sent' }, [{ amount: 100, taxRate: 8 }, { amount: 50, taxRate: 0 }], [{ amount: 639.9 }]);
+  assert.deepStrictEqual([st.subtotal, st.docTax, st.fxTotal, st.total, st.tax, st.docStatus], [150, 7.2, 142.2, 639.9, 32.4, 'paid'], 'SST after discount; USD invoice kept in RM, same as Code.gs');
+  const DS = Object.assign({}, D, { invoices: D.invoices.concat([{ id: 's1', issueDate: '2026-03-10', total: 108, tax: 8, docStatus: 'sent' }]), cats: Object.assign({}, D.cats, { sp: { id: 'sp', name: 'SST payment', kind: 'expense', group: 'sst' } }),
+    txs: D.txs.concat([{ kind: 'expense', amount: 5, categoryId: 'sp', accountId: 'bank', date: '2026-03-20' }]) });
+  const p0 = A.profitLoss(D, '2026-01-01', '2026-03-31', 'mpers'), p1 = A.profitLoss(DS, '2026-01-01', '2026-03-31', 'mpers'), b1 = A.position(DS, '2026-03-31', 'mpers');
+  assert.deepStrictEqual([p1.revenue - p0.revenue, p1.profit - p0.profit, b1.sst, b1.diff], [10000, 10000, 300, 0], 'SST is not revenue; paying Customs is not an expense; still balances'); }
+{ const sh = A.parsePayoutCsv('Order ID,Order Creation Date,Payout Completed Date,Original Price,Total Released Amount (RM)\nA1,2026-12-01 10:00,2026-12-05,100.00,88.50\nA2,2026-12-01 11:00,2026-12-05,50.00,44.00\nA3,2026-12-02,06/12/2026,20.00,17.60\n,,,,\n');
+  assert.deepStrictEqual(J(sh.days), [{ date: '2026-12-05', gross: 15000, net: 13250, orders: 2, fees: 1750 }, { date: '2026-12-06', gross: 2000, net: 1760, orders: 1, fees: 240 }], 'Shopee payout: per payout day, fees = sales − paid out');
+  const tt = A.parsePayoutCsv('Order/adjustment ID,Order settled time,Total settlement amount,Total revenue\nX,2026/12/03 09:00,"1,170.00","1,300.00"');
+  assert.deepStrictEqual([tt.cols.date, tt.days[0].gross, tt.days[0].fees], ['Order settled time', 130000, 13000], 'TikTok-style columns');
+  const lz = A.parsePayoutCsv('Transaction Date,Fee Name,Amount\n04 Dec 2026,Item Price Credit,200.00\n04 Dec 2026,Commission,-8.00\n04 Dec 2026,Payment Fee,-4.00');
+  assert.deepStrictEqual([lz.days[0].gross, lz.days[0].net, lz.days[0].fees], [20000, 18800, 1200], 'Lazada-style signed amounts');
+  assert.throws(() => A.parsePayoutCsv('a,b\n1,2'), /header row/); }
 { const ap = A.owedAt({ invoices: [], bills: [{ id: 'b1', billDate: '2026-01-01', total: 200 }], txs: [{ kind: 'expense', billId: 'b1', amount: 50, date: '2026-01-05' }, { kind: 'expense', billId: 'b1', amount: 20, date: '2026-01-06', deletedAt: 'x' }, { kind: 'expense', billId: 'b1', amount: 30, date: '2026-02-01' }, { kind: 'income', billId: 'b1', amount: 99, date: '2026-01-05' }] }, '2026-01-31').ap;
   assert.strictEqual(ap[0].bal, 15000, 'bill owed: only live bill payments up to the date count'); }
 assert.deepStrictEqual([A.workValue({ type: 'time', hours: 1.5, rate: 80 }), A.workValue({ type: 'trip', km: 42.5, rate: 0.6 }), A.workValue({ type: 'trip', hours: 3, rate: 1 })], [12000, 2550, 0], 'time and mileage value');
