@@ -15,7 +15,8 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<!-- font loads without holding up the first screen; system font shows until it arrives -->
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 :root{--bg:#0B0C0B;--card:#17191A;--card2:#222524;--line:#2C2F2E;--text:#F4F5F2;--muted:#A3A7A1;--lime:#C8F53B;--on-lime:#0B0C0B;--lav:#B9B4FF;--amber:#FFD36B;--coral:#FF9C80;--pos:#C8F53B;--neg:#FF9C80;--s1:#7FA316;--s2:#8F86F0;color-scheme:dark}
 :root[data-theme=light]{--bg:#F4F5F2;--card:#FFFFFF;--card2:#ECEEEA;--line:#DADDD7;--text:#0B0C0B;--muted:#585C56;--pos:#3B6300;--neg:#B33A1B;--s1:#4F8200;--s2:#6a4ce2;color-scheme:light}
@@ -98,6 +99,8 @@ dialog::backdrop{background:#000a}
 .dlg{padding:18px 18px calc(18px + env(safe-area-inset-bottom));overflow:auto;max-height:92vh}
 label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin:12px 0 5px}
 input,select,textarea{width:100%;min-height:46px;border-radius:14px;border:1px solid var(--line);background:var(--card2);padding:10px 12px}
+/* iPhone zooms the page into any box under 16px when you tap it */
+@media (pointer:coarse){input,select,textarea{font-size:16px}}
 .amount{font-size:26px;font-weight:800}
 .menu button{width:100%;text-align:left;min-height:52px;border:0;background:var(--card2);border-radius:16px;margin-top:8px;padding:12px 16px;font-weight:700;display:flex;align-items:center;gap:12px}
 .menu button:disabled{opacity:.45}
@@ -290,11 +293,16 @@ function leaseAt(l, d) {
 // unpaid invoices and bills at a date, each with what is still owed (cents) and days past due
 const daysBetween = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 864e5);
 function owedAt(D, d) {
-  const paidBy = (key, id, kind) => D.txs.filter(t => live(t) && t[key] === id && t.kind === kind && t.date <= d).reduce((s, t) => s + toCents(t.amount), 0);
-  const used = i => D.txs.filter(t => live(t) && t.date <= d && usedBy(i, t)).reduce((s, t) => s + toCents(t.amount), 0);
+  // one pass over transactions, not one per invoice: same sums as usedBy() and bill payments
+  const billPaid = {}, invUsed = {}, crUsed = {}, add = (m, k, t) => { m[k] = (m[k] || 0) + toCents(t.amount); };
+  D.txs.forEach(t => { if (!live(t) || !(t.date <= d)) return;
+    if (t.billId && t.kind === 'expense') add(billPaid, t.billId, t);
+    if (t.invoiceId && (t.kind === 'income' || t.kind === 'credit')) add(invUsed, t.invoiceId, t);
+    if (t.creditId && (t.kind === 'credit' || t.kind === 'refund')) add(crUsed, t.creditId, t); });
+  const used = i => (i.docType === 'credit' ? crUsed[i.id] : invUsed[i.id]) || 0;
   // a credit note not yet used or refunded is money owed back to the customer: a negative receivable
   const ar = D.invoices.filter(i => live(i) && issued(i) && i.issueDate <= d).map(i => ({ doc: i, bal: sgn(i) * (toCents(i.total) - used(i)), late: i.dueDate && i.docType !== 'credit' ? daysBetween(i.dueDate, d) : 0 })).filter(x => x.bal);
-  const ap = D.bills.filter(b => live(b) && b.docStatus !== 'void' && b.billDate <= d).map(b => ({ doc: b, bal: toCents(b.total) - paidBy('billId', b.id, 'expense'), late: b.dueDate ? daysBetween(b.dueDate, d) : 0 })).filter(x => x.bal);
+  const ap = D.bills.filter(b => live(b) && b.docStatus !== 'void' && b.billDate <= d).map(b => ({ doc: b, bal: toCents(b.total) - (billPaid[b.id] || 0), late: b.dueDate ? daysBetween(b.dueDate, d) : 0 })).filter(x => x.bal);
   return { ar, ap };
 }
 const BUCKETS = ['Not yet due', '1–30 days', '31–60 days', '61–90 days', 'Over 90 days'];
@@ -585,13 +593,16 @@ function tx(store, mode, fn) { return new Promise((ok, no) => { const t = idb.tr
 const getAll = store => tx(store, 'readonly', s => s.getAll());
 const meta = (k, v) => v === undefined ? tx('meta', 'readonly', s => s.get(k)).then(x => x && x.v) : tx('meta', 'readwrite', s => s.put({ k, v }));
 async function loadLocal() {
-  (await getAll('rows')).forEach(x => S.rows[x.table] && S.rows[x.table].set(x.row.id, x.row));
+  (await getAll('rows')).forEach(x => S.rows[x.table] && S.rows[x.table].set(x.row.id, x.row)); ROWV++;
   S.outbox = await getAll('outbox');
   S.sync.last = (await meta('lastSync')) || '';
   S.members = (await meta('members')) || [];
   S.settings = (await meta('settings')) || {};
 }
-const putRow = (table, row) => { S.rows[table].set(row.id, row); return tx('rows', 'readwrite', s => s.put({ k: table + ':' + row.id, table, row })); };
+let ROWV = 0;
+// many rows in one database write: a first sync of thousands of rows was one write each
+const putRows = list => { if (!list.length) return; ROWV++; list.forEach(x => S.rows[x.table].set(x.row.id, x.row)); return tx('rows', 'readwrite', s => { list.forEach(x => s.put({ k: x.table + ':' + x.row.id, table: x.table, row: x.row })); }); };
+const putRow = (table, row) => { ROWV++; S.rows[table].set(row.id, row); return tx('rows', 'readwrite', s => s.put({ k: table + ':' + row.id, table, row })); };
 
 /* ================= saving: local first, then outbox ================= */
 async function save(table, row) {
@@ -707,11 +718,9 @@ async function doSync() {
       if (x.row) await putRow(x.table, x.row); else if (cur) await putRow(x.table, Object.assign({}, cur, { deletedAt: new Date().toISOString() }));
     }
     const pending = new Set(S.outbox.filter(o => o.type === 'row').map(o => o.table + ':' + o.id));
-    for (const { table, row } of res.rows || []) {
-      const cur = S.rows[table] && S.rows[table].get(row.id);
-      // a local edit made while this request was out is newer: keep it, it goes up next run
-      if (S.rows[table] && !pending.has(table + ':' + row.id) && !(cur && String(cur.updatedAt) > String(row.updatedAt))) await putRow(table, row);
-    }
+    // a local edit made while this request was out is newer: keep it, it goes up next run
+    const take = (res.rows || []).filter(({ table, row }) => { const cur = S.rows[table] && S.rows[table].get(row.id); return S.rows[table] && !pending.has(table + ':' + row.id) && !(cur && String(cur.updatedAt) > String(row.updatedAt)); });
+    await putRows(take);
     S.members = res.members || S.members; S.me = res.me; S.settings = res.settings || S.settings;
     await meta('settings', S.settings);
     await meta('members', S.members); await meta('lastSync', S.sync.last = res.now);
@@ -1075,8 +1084,10 @@ async function softDelete(table, id, what) {
 const ST = { draft: ['p-grey', 'Draft'], sent: ['p-lav', 'Sent'], partPaid: ['p-amber', 'Part paid'], paid: ['p-lime', 'Paid'], overdue: ['p-coral', 'Overdue'], void: ['p-grey', 'Void'],
   accepted: ['p-lime', 'Accepted'], credit: ['p-lav', 'Credit left'], used: ['p-grey', 'Used'], partBilled: ['p-amber', 'Part billed'], declined: ['p-coral', 'Declined'], converted: ['p-lime', 'Invoiced'], pending: ['p-lav', 'Waiting for OK'], rejected: ['p-coral', 'Rejected'] };
 const customer = id => S.rows.Customers.get(id) || { name: 'No customer' };
-const linesOf = id => alive('InvoiceLines').filter(l => l.invoiceId === id);
-const paysOf = id => { const d = S.rows.Invoices.get(id) || { id }; return alive('Transactions').filter(t => usedBy(d, t)); };
+// rows grouped by a key, rebuilt only after rows change (putRow/loadLocal bump ROWV): lists with many invoices stay fast
+const IDX = {}, byKey = (t, k) => { const c = IDX[t + k]; if (c && c.v === ROWV) return c.m; const m = new Map(); alive(t).forEach(r => { if (r[k]) (m.get(r[k]) || m.set(r[k], []).get(r[k])).push(r); }); IDX[t + k] = { v: ROWV, m }; return m; };
+const linesOf = id => (byKey('InvoiceLines', 'invoiceId').get(id) || []).slice();
+const paysOf = id => { const d = S.rows.Invoices.get(id) || { id }; return (byKey('Transactions', d.docType === 'credit' ? 'creditId' : 'invoiceId').get(id) || []).filter(t => usedBy(d, t)); };
 // display state of an invoice: worked out from its lines and payments, as the server does
 function inv(i) { const s = docState(i, linesOf(i.id), paysOf(i.id));
   s.shown = i.docType === 'credit' ? ({ sent: 'credit', partPaid: 'credit', paid: 'used' })[s.docStatus] || s.docStatus : isOverdue(s.docStatus, i.dueDate, todayMY()) ? 'overdue' : s.docStatus; return s; }
