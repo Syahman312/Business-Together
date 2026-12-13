@@ -546,6 +546,21 @@ function leaveEntitlement(startDate, year) {
 }
 // same day next year (29 Feb → 28 Feb)
 const nextYear = d => { const y = +d.slice(0, 4) + 1, s = y + d.slice(4); return s.slice(5) === '02-29' && new Date(Date.UTC(y, 1, 29)).getUTCMonth() !== 1 ? y + '-02-28' : s; };
+// one employee line of LHDN's CP8D upload file (C.P.8D Information Layout, Pin. 2023): 22 fields joined by |;
+// whole ringgit (sen dropped) except zakat, MTD and CP38; blank = nothing to report. t: the year's totals in cents
+function cp8dLine(e, t, end) {
+  const rm = c => c ? String(Math.floor(c / 100)) : '', sen = c => c ? (c / 100).toFixed(2) : '', kids = Math.max(0, Math.floor(+e.children || 0));
+  const ic = String(e.icNo || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 12) || '000000000000', d = String(end || '');
+  return [String(e.name || '').replace(/\|/g, ' ').slice(0, 60), String(e.taxNo || '').replace(/\D/g, '').slice(-11), ic, e.taxCategory || 1, e.empStatus || 2, d ? d.slice(8, 10) + '-' + d.slice(5, 7) + '-' + d.slice(0, 4) : '',
+    2, kids || '', kids ? kids * 2000 : '', rm(t.gross), '', '', '', '', '', '', rm(t.epf), sen(t.zakat), sen(t.pcb), '', '', rm(t.socso)].join('|');
+}
+// retirement date for CP8D: left this year, else the one typed, else age 60 from a Malaysian IC (YYMMDD…)
+function retireDate(e, year) {
+  if (e.endDate && e.endDate.slice(0, 4) <= String(year)) return e.endDate;
+  if (e.retireDate) return e.retireDate;
+  const m = /^(\d{2})(\d{2})(\d{2})/.exec(String(e.icNo || '').replace(/\D/g, '')); if (!m) return '';
+  const yy = +m[1], born = (yy + 2000 > +year ? 1900 : 2000) + yy; return (born + 60) + '-' + m[2] + '-' + m[3];
+}
 // loan / hire purchase schedule, cents. flat: HP style, interest = amount × rate × years, spread by the Rule of 78
 // (Hire-Purchase Act 1967); reducing: a bank term loan, interest on what is still owed each month
 function loanRows(l) {
@@ -1537,6 +1552,8 @@ function empForm(id) {
     <div class="row" style="gap:8px"><span class="grow">${f('startDate', 'Started', 'date')}</span><span class="grow">${f('endDate', 'Left', 'date')}</span></div>
     ${f('phone', 'Phone (for WhatsApp)', 'tel')}${f('icNo', 'IC no.')}${f('bankAccount', 'Bank account')}${f('epfNo', 'EPF no.')}${f('socsoNo', 'SOCSO no.')}${f('taxNo', 'Tax no.')}
     <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="over60" style="width:22px;min-height:22px" ${e.over60 === 'true' ? 'checked' : ''}> Aged 60 or more</label>
+    <label for="e-st">Employment (for CP8D)</label><select id="e-st" name="empStatus">${[['2', 'Permanent'], ['3', 'Contract'], ['4', 'Part time'], ['5', 'Intern'], ['1', 'Director / partner'], ['6', 'Other']].map(([v, l]) => `<option value="${v}" ${String(e.empStatus || '2') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    ${f('retireDate', 'Retires / contract ends (blank: age 60 from IC)', 'date')}
     <label for="e-cat">Tax category (for PCB)</label><select id="e-cat" name="taxCategory">${[['1', 'Single'], ['2', 'Married, spouse not working'], ['3', 'Married, spouse working / divorced / widowed']].map(([v, l]) => `<option value="${v}" ${String(e.taxCategory || '1') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     ${f('children', 'Children (for PCB relief)', 'text', 'inputmode="numeric"')}${f('zakat', 'Zakat cut from salary each month (RM)', 'text', 'inputmode="decimal"')}${f('note', 'Note')}
     <input type="hidden" name="id" value="${esc(id || '')}"><div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delemp">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
@@ -1544,7 +1561,7 @@ function empForm(id) {
 async function saveEmp(form) {
   const d = Object.fromEntries(new FormData(form)), sal = num(d.salary); if (!(sal > 0)) return toast('Type the salary');
   const keep = ['name', 'position', 'phone', 'startDate', 'endDate', 'icNo', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'note'].reduce((o, k) => (o[k] = d[k].trim(), o), {});
-  await save('Employees', Object.assign({}, S.rows.Employees.get(d.id) || {}, keep, { salary: fromCents(toCents(sal)), over60: d.over60 ? 'true' : 'false', taxCategory: d.taxCategory || '1', children: Math.max(0, Math.floor(num(d.children))) || '', zakat: d.zakat.trim() === '' ? '' : fromCents(toCents(num(d.zakat))) }));
+  await save('Employees', Object.assign({}, S.rows.Employees.get(d.id) || {}, keep, { salary: fromCents(toCents(sal)), over60: d.over60 ? 'true' : 'false', empStatus: d.empStatus || '2', retireDate: d.retireDate, taxCategory: d.taxCategory || '1', children: Math.max(0, Math.floor(num(d.children))) || '', zakat: d.zakat.trim() === '' ? '' : fromCents(toCents(num(d.zakat))) }));
   dlg.close(); toast('Saved'); render();
 }
 // this year's earlier payslips of one staff member, for PCB and the year-to-date lines
@@ -1811,7 +1828,7 @@ function itemForm(id) {
     <input type="hidden" name="id" value="${esc(id || '')}">
     <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delitem">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
-const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['nature', 'Nature of business'], ['ssmNo', 'SSM registration no.'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
+const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['nature', 'Nature of business'], ['ssmNo', 'SSM registration no.'], ['employerNo', 'Employer no. (E) at LHDN, for EA and CP8D'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
   ['bankDetails', 'Bank details on invoices'], ['invoicePrefix', 'Invoice prefix'], ['quotePrefix', 'Quotation prefix'], ['defaultTerms', 'Default payment terms (days)'], ['invoiceNote', 'Note at the bottom of invoices'],
   ['fyEnd', 'Financial year end (MM-DD)'], ['tin', 'TIN (e-Invoice)'], ['msic', 'MSIC code (e-Invoice)'], ['sstNo', 'SST registration no. (turns on SST on invoice lines)'], ['sstRate', 'Usual SST rate % for new lines (e.g. 8)'],
   ['#', 'Approvals and reports'], ['approvalMode', 'Approvals'], ['framework', 'Reporting standard'], ['eclRates', 'MFRS expected credit loss % (not due, 1–30, 31–60, 61–90, over 90 days)'], ['transitionDate', 'MFRS transition date (optional)'],
@@ -1891,7 +1908,7 @@ const ACT = {
   takedep: () => takeDeposit(),
   sclaim: id => staffClaimForm(id), delsclaim: (_, b) => softDelete('Claims', b.closest('form').elements.id.value, 'claim'),
   leave: id => leaveForm(id), delleave: (_, b) => softDelete('Leaves', b.closest('form').elements.id.value, 'leave'),
-  ea: id => printEa(id), cp8d: () => cp8dCsv(), eayear: id => { S.eaYear = String(+eaYear() + +id); render(); },
+  ea: id => printEa(id), cp8d: () => cp8dTxt(), eayear: id => { S.eaYear = String(+eaYear() + +id); render(); },
   renew: id => renewForm(id), renewed: id => renewed(id), delrenew: (_, b) => softDelete('Renewals', b.closest('form').elements.id.value, 'renewal'),
   loannew: () => accountForm(null, { type: 'loan', name: 'Hire purchase' }), loanset: id => loanForm(id), loanpay: id => loanPayForm(id),
   po: () => poForm(), poedit: id => poForm(id), poview: id => poView(id), porecv: id => poRecvForm(id), poprint: id => printPo(id),
@@ -1988,13 +2005,14 @@ function printEa(empId) {
     <p style="color:#777;font-size:11px;margin-top:20px">From ${t.n} payslip${t.n === 1 ? '' : 's'} in the app. Benefits in kind, accommodation and tax-exempt allowances are not tracked: add them on the official form if any.</p><script>onload=()=>print()<\/script>`);
   w.document.close();
 }
-function cp8dCsv() {
-  const y = eaYear(), rows = staff().map(e => [e, yearPay(e.id, y)]).filter(([, t]) => t.n);
-  // shortcut: CSV with the CP8D figures, not LHDN's e-Data Praisi upload layout; re-key or paste into their template
-  S.csv = S.csv || {}; S.csv['cp8d_' + y] = [['CP8D ' + y + ' · ' + (S.settings.businessName || '')], ['Name', 'Income tax no.', 'IC no.', 'Tax category', 'Children', 'Gross remuneration', 'EPF (employee)', 'SOCSO', 'EIS', 'Zakat', 'PCB']]
-    .concat(rows.map(([e, t]) => [e.name, e.taxNo || '', e.icNo || '', e.taxCategory || '1', e.children || 0, fromCents(t.gross), fromCents(t.epf), fromCents(t.socso), fromCents(t.eis), fromCents(t.zakat), fromCents(t.pcb)]));
+function cp8dTxt() {
+  const y = eaYear(), E = String(S.settings.employerNo || '').replace(/\D/g, ''), rows = staff().map(e => [e, yearPay(e.id, y)]).filter(([, t]) => t.n);
   if (!rows.length) return toast('No payslips in ' + y);
-  downloadCsv('cp8d_' + y);
+  if (!E) { toast('Type your employer no. (E) in the business profile first'); return profileForm(); }
+  const miss = rows.filter(([e]) => !retireDate(e, y)).map(([e]) => e.name); if (miss.length) return toast('Type the IC no. or retirement date for ' + miss.join(', '));
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.map(([e, t]) => cp8dLine(e, t, retireDate(e, y))).join('\r\n') + '\r\n'], { type: 'text/plain' }));
+  a.download = 'P' + E + '_' + y + '.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast('Upload this file in e-Data Praisi (MyTax) by 31 March');
 }
 function payrollExtras() {
   const E = staff(), y = new Date().getFullYear(), C = alive('Claims').filter(c => !c.txId), ey = eaYear(), withPay = E.filter(e => yearPay(e.id, ey).n);
@@ -2008,7 +2026,7 @@ function payrollExtras() {
     <p class="muted" style="font-size:12px">Minimums from the Employment Act 1955: annual 8 / 12 / 16 days (under 2, 2 to 5, over 5 years), first year by months worked; sick 14 / 18 / 22; hospital up to 60.</p></section>
   <section class="card span2"><div class="row spread"><h2>Year end ${esc(ey)}</h2><span class="row" style="gap:6px"><button class="iconbtn" aria-label="Previous year" data-act="eayear" data-id="-1">‹</button><button class="iconbtn" aria-label="Next year" data-act="eayear" data-id="1">›</button></span></div>
     <p class="muted" style="font-size:13px">EA forms go to staff by 28 February; CP8D goes to LHDN by 31 March.</p>
-    ${withPay.length ? `<ul class="list">${withPay.map(e => `<li><span class="grow"><b>${esc(e.name)}</b><br><span class="muted" style="font-size:13px">Gross ${money(fromCents(yearPay(e.id, ey).gross))}</span></span><button class="btn" data-act="ea" data-id="${e.id}">EA form</button></li>`).join('')}</ul><button class="btn" style="margin-top:8px" data-act="cp8d">CP8D list (CSV)</button>` : `<p class="muted">No payslips in ${esc(ey)}.</p>`}</section>`;
+    ${withPay.length ? `<ul class="list">${withPay.map(e => `<li><span class="grow"><b>${esc(e.name)}</b><br><span class="muted" style="font-size:13px">Gross ${money(fromCents(yearPay(e.id, ey).gross))}</span></span><button class="btn" data-act="ea" data-id="${e.id}">EA form</button></li>`).join('')}</ul><button class="btn" style="margin-top:8px" data-act="cp8d">CP8D file for e-Data Praisi</button>` : `<p class="muted">No payslips in ${esc(ey)}.</p>`}</section>`;
 }
 
 /* --- renewals: licences, insurance, road tax… --- */
