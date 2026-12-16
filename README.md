@@ -103,6 +103,20 @@ Each category belongs to a report group, which is its line in the statement of p
 
 After updating Code.gs run **setup()** (adds the new columns), then Deploy → New version.
 
+### Staff, orders, loans, renewals, zakat (server `2026-12-17.3`)
+- **Staff claims** (Expenses → Payroll): staff paid from their own pocket, with a receipt photo. Paid back when you pay their salary; each claim becomes its own expense in its own category.
+- **Leave** (Payroll): annual, sick, hospital, unpaid. Balance per person against the Employment Act 1955 minimums (annual 8 / 12 / 16 days by years of service, first year by months; sick 14 / 18 / 22; hospital 60).
+- **Year end** (Payroll): Borang EA per staff member, laid out like LHDN's C.P.8A (Pin. 2023) sections A to F on one A4 page, to sign and give by 28 Feb. Set the employer no. (E), LHDN branch and signing officer in the business profile; salary + overtime go in B1(a), allowances in B1(c), SOCSO includes EIS as LHDN's notes ask. Also and the CP8D file `P<E no.>_<year>.txt` in LHDN's e-Data Praisi layout (C.P.8D Information Layout, Pin. 2023), ready to upload in MyTax by 31 Mar. Set the employer no. (E) in the business profile, and each staff member's employment type; the retirement date defaults to age 60 from the IC. Benefits in kind, accommodation, ESOS, exempt allowances, TP1 claims, CP38 and medical insurance are left blank: the app does not track them.
+- **Purchase orders** (Expenses → Orders): order, print / PDF, then *Received* makes the bill and adds counted items to stock at the order's cost.
+- **Loans & hire purchase** (Expenses → Loans): set the schedule on a Loan account. HP uses the flat rate with the Rule of 78; bank loans use reducing balance. *Pay instalment* saves the interest as an expense and the principal as a transfer that lowers the loan.
+- **Renewals** (Expenses → Renewals): SSM, licences, insurance, road tax. In Alerts and the morning email from N days before (default 30). *Renewed* moves it a year on.
+- **Deposits and retention**: a quotation's first part bill is a *Deposit invoice*. On a later invoice, *Take off a deposit* adds a minus line. Retention (amount + date) is money the customer may keep: the invoice is not overdue while only that is left before its date.
+- **Credit limit** per customer: asks before issuing an invoice that takes them over.
+- **Profit by product** (Reports → Sales): sales less cost (average stock cost, or the item's cost each).
+- **Price calculator** (Items → edit): the price that leaves your margin after platform % and fixed fees.
+- **Business zakat** (Reports → Zakat): working-capital method (cash + customers owe + stock − suppliers − SST − cards), 2.5% (Hijri) or 2.577% (calendar year), set your state's nisab. Loans are left out. *Record zakat paid* makes the expense.
+- After updating: paste the new Code.gs, run `setup()` once (adds the new sheets and columns), then Deploy → New version.
+
 ### How the reports count
 
 - Only approved, not deleted entries count. Waiting or rejected ones are left out.

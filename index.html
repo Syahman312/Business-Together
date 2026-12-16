@@ -535,6 +535,51 @@ function bankAmt(v) {
   return isFinite(n) ? (neg ? -1 : 1) * toCents(n) : 0;
 }
 // lines: [{date, desc, amt (cents, + money in)}]; reads a header row with a date column and amount or debit / credit columns
+// Employment Act 1955 s.60E / 60F: paid annual leave 8 / 12 / 16 days (under 2 / 2 to 5 / 5+ years of service),
+// sick leave 14 / 18 / 22 days, hospitalisation up to 60 days in all; the first year's annual leave is in proportion to the months worked.
+// shortcut: service counted at 1 January of the year; a contract that gives more leave overrides this by hand (note on the staff)
+function leaveEntitlement(startDate, year) {
+  if (!startDate || startDate > year + '-12-31') return { annual: 0, sick: 0, hospital: 0 };
+  const [y, m] = startDate.split('-').map(Number), yrs = year - y - (m > 1 ? 1 : 0), months = y === year ? 13 - m : 12;
+  const band = yrs >= 5 ? 2 : yrs >= 2 ? 1 : 0;
+  return { annual: Math.round([8, 12, 16][band] * months / 12), sick: [14, 18, 22][band], hospital: 60 };
+}
+// same day next year (29 Feb → 28 Feb)
+const nextYear = d => { const y = +d.slice(0, 4) + 1, s = y + d.slice(4); return s.slice(5) === '02-29' && new Date(Date.UTC(y, 1, 29)).getUTCMonth() !== 1 ? y + '-02-28' : s; };
+// one employee line of LHDN's CP8D upload file (C.P.8D Information Layout, Pin. 2023): 22 fields joined by |;
+// whole ringgit (sen dropped) except zakat, MTD and CP38; blank = nothing to report. t: the year's totals in cents
+function cp8dLine(e, t, end) {
+  const rm = c => c ? String(Math.floor(c / 100)) : '', sen = c => c ? (c / 100).toFixed(2) : '', kids = Math.max(0, Math.floor(+e.children || 0));
+  const ic = String(e.icNo || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 12) || '000000000000', d = String(end || '');
+  return [String(e.name || '').replace(/\|/g, ' ').slice(0, 60), String(e.taxNo || '').replace(/\D/g, '').slice(-11), ic, e.taxCategory || 1, e.empStatus || 2, d ? d.slice(8, 10) + '-' + d.slice(5, 7) + '-' + d.slice(0, 4) : '',
+    2, kids || '', kids ? kids * 2000 : '', rm(t.gross), '', '', '', '', '', '', rm(t.epf), sen(t.zakat), sen(t.pcb), '', '', rm((t.socso || 0) + (t.eis || 0))].join('|');
+}
+// retirement date for CP8D: left this year, else the one typed, else age 60 from a Malaysian IC (YYMMDD…)
+function retireDate(e, year) {
+  if (e.endDate && e.endDate.slice(0, 4) <= String(year)) return e.endDate;
+  if (e.retireDate) return e.retireDate;
+  const m = /^(\d{2})(\d{2})(\d{2})/.exec(String(e.icNo || '').replace(/\D/g, '')); if (!m) return '';
+  const yy = +m[1], born = (yy + 2000 > +year ? 1900 : 2000) + yy; return (born + 60) + '-' + m[2] + '-' + m[3];
+}
+// loan / hire purchase schedule, cents. flat: HP style, interest = amount × rate × years, spread by the Rule of 78
+// (Hire-Purchase Act 1967); reducing: a bank term loan, interest on what is still owed each month
+function loanRows(l) {
+  const P = toCents(l.loanAmount), n = Math.max(1, +l.loanMonths || 1), r = (Number(l.loanRate) || 0) / 100, rows = [];
+  if (l.loanMethod === 'reducing') {
+    const i = r / 12, pay = i ? Math.round(P * i / (1 - Math.pow(1 + i, -n))) : Math.round(P / n); let bal = P;
+    for (let k = 1; k <= n; k++) { const int = Math.round(bal * i), prin = k === n ? bal : pay - int; bal -= prin; rows.push({ k, interest: int, principal: prin, payment: int + prin, balance: bal }); }
+  } else {
+    const I = Math.round(P * r * n / 12), sum = n * (n + 1) / 2, pay = Math.round((P + I) / n); let bal = P, used = 0;
+    for (let k = 1; k <= n; k++) { const int = k === n ? I - used : Math.round(I * (n - k + 1) / sum), prin = k === n ? bal : pay - int; used += int; bal -= prin; rows.push({ k, interest: int, principal: prin, payment: int + prin, balance: bal }); }
+  }
+  return rows;
+}
+// selling price that leaves the margin wanted after the platform's % fees and fixed fees: price × (1 − fee% − margin%) = cost + fixed
+function priceFor({ cost, feePct, fixed, marginPct }) {
+  const k = 1 - (Number(feePct) || 0) / 100 - (Number(marginPct) || 0) / 100; if (k <= 0) return null;
+  const price = Math.ceil((toCents(cost) + toCents(fixed)) / k), fees = Math.round(price * (Number(feePct) || 0) / 100) + toCents(fixed);
+  return { price, fees, profit: price - fees - toCents(cost) };
+}
 // marketplace payout / order report (Shopee, TikTok Shop, Lazada… saved as CSV): one line per order.
 // Finds a date, the sales amount and the amount paid out; fees are the gap. Summed per day.
 // shortcut: column names are guessed; a report with neither a sales nor a payout column is refused with a clear message
@@ -586,7 +631,7 @@ const CONFIG = {
 };
 
 /* ================= state ================= */
-const TABLES = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes', 'WorkLogs', 'StockMoves', 'Employees', 'Payslips'];
+const TABLES = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes', 'WorkLogs', 'StockMoves', 'Employees', 'Payslips', 'Renewals', 'Claims', 'Leaves', 'PurchaseOrders'];
 const S = { rows: Object.fromEntries(TABLES.map(t => [t, new Map()])), members: [], settings: {}, me: null, session: null, outbox: [], sync: { state: 'idle', last: '', error: '', fails: 0 }, month: monthOf(todayMY()) };
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -1144,8 +1189,10 @@ const linesOf = id => (byKey('InvoiceLines', 'invoiceId').get(id) || []).slice()
 const paysOf = id => { const d = S.rows.Invoices.get(id) || { id }; return (byKey('Transactions', d.docType === 'credit' ? 'creditId' : 'invoiceId').get(id) || []).filter(t => usedBy(d, t)); };
 // display state of an invoice: worked out from its lines and payments, as the server does
 function inv(i) { const s = docState(i, linesOf(i.id), paysOf(i.id));
-  s.shown = i.docType === 'credit' ? ({ sent: 'credit', partPaid: 'credit', paid: 'used' })[s.docStatus] || s.docStatus : isOverdue(s.docStatus, i.dueDate, todayMY()) ? 'overdue' : s.docStatus; return s; }
-const DOCNAME = { credit: 'Credit note', debit: 'Debit note' }, docName = d => DOCNAME[d.docType] || 'Invoice';
+  s.shown = i.docType === 'credit' ? ({ sent: 'credit', partPaid: 'credit', paid: 'used' })[s.docStatus] || s.docStatus : isOverdue(s.docStatus, i.dueDate, todayMY()) && !heldBack(i, s) ? 'overdue' : s.docStatus; return s; }
+// retention the customer may keep until its due date: what is left is not overdue while it is no more than that
+const heldBack = (i, s) => toCents(i.retention) > 0 && (i.retentionDue || '') > todayMY() && toCents(s.balance) <= toCents(i.retention);
+const DOCNAME = { credit: 'Credit note', debit: 'Debit note', deposit: 'Deposit invoice' }, docName = d => DOCNAME[d.docType] || 'Invoice';
 const billable = i => i.docType !== 'credit';   // invoices and debit notes are owed; credit notes are owed back
 const pill = st => `<span class="pill ${(ST[st] || ST.draft)[0]}">${(ST[st] || [, st])[1]}</span>`;
 const addDays = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
@@ -1236,6 +1283,8 @@ function docForm(table, id, pre) {
   const L = id ? linesOf(id) : ref && pre.docType === 'credit' ? linesOf(ref.id).map(l => ({ description: l.description, qty: l.qty, unitPrice: l.unitPrice, itemId: l.itemId, taxRate: l.taxRate })) : [{}];
   const cn = d.docType === 'credit', kind = q ? 'quotation' : (DOCNAME[d.docType] || 'invoice').toLowerCase();
   if (ref && !id) Object.assign(d, { currency: ref.currency || '', fxRate: ref.fxRate || '' });   // a note is in its invoice's currency
+  if (pre && pre.docType === 'deposit' && !id) d.docType = 'deposit';
+  const plain = !q && !d.refId && d.docType !== 'deposit';
   const items = alive('Items').filter(x => x.active !== 'false');
   openDlg(`<form id="docform"><h3 id="dlgtitle">${id ? 'Edit ' : 'New '}${kind}${d.number ? ' ' + esc(d.number) : ''}</h3>
     ${d.refId ? `<p class="muted" style="margin:0">For invoice ${esc(docNo(S.rows.Invoices.get(d.refId) || {}))}${cn ? ' · lower the lines to what you are taking back' : ' · type the extra charge'}</p>` : ''}
@@ -1248,14 +1297,17 @@ function docForm(table, id, pre) {
     <datalist id="itemlist">${items.map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
     <label>Lines</label><div id="lines">${L.map(lineRow).join('')}</div>
     <button type="button" class="btn" data-act="addline" style="margin-top:8px">+ Add line</button>
+    ${plain ? '<button type="button" class="btn" data-act="takedep" style="margin-top:8px">− Take off a deposit</button>' : ''}
     <label for="d-disc">Discount</label><input id="d-disc" name="discount" inputmode="decimal" value="${toCents(d.discount) / 100 || ''}" placeholder="0.00">
+    ${plain ? `<details ${+d.retention ? 'open' : ''}><summary style="margin-top:12px;cursor:pointer">Retention (money the customer holds back)</summary><div class="row" style="gap:8px"><span class="grow"><label for="d-ret">Retention (RM)</label><input id="d-ret" name="retention" inputmode="decimal" value="${toCents(d.retention) / 100 || ''}" placeholder="0.00"></span>
+      <span class="grow"><label for="d-retd">Due on</label><input id="d-retd" type="date" name="retentionDue" value="${esc(d.retentionDue || '')}"></span></div></details>` : ''}
     <p class="row spread" style="font-size:18px"><b>Total</b><b id="d-total"></b></p><p class="muted" id="d-tnote" style="margin:0;text-align:right;font-size:13px"></p>
     <input type="hidden" name="id" value="${esc(id || '')}"><input type="hidden" name="table" value="${table}">
     <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">${id && (d.docStatus === 'draft' || q) ? '<button type="button" class="btn danger" data-act="deldoc">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button>
       ${q ? '<button class="btn primary" value="sent">Save</button>' : `${d.docStatus === 'draft' ? '<button class="btn" value="draft">Save draft</button>' : ''}<button class="btn primary" value="sent">${d.docStatus === 'draft' ? 'Save &amp; issue' : 'Save'}</button>`}</div></form>`);
   docTotal();
 }
-const lineRow = l => `<div class="line card" style="background:var(--card2);padding:10px;margin:8px 0;border-radius:16px"><input type="hidden" name="lid" value="${esc(l.id || '')}">
+const lineRow = l => `<div class="line card" style="background:var(--card2);padding:10px;margin:8px 0;border-radius:16px"><input type="hidden" name="lid" value="${esc(l.id || '')}"><input type="hidden" name="depositId" value="${esc(l.depositId || '')}">
   <label class="hide">Description</label><input name="desc" list="itemlist" aria-label="Description" placeholder="Description" required value="${esc(l.description || '')}">
   <div class="row" style="gap:8px;margin-top:8px"><input name="qty" aria-label="Quantity" inputmode="decimal" style="flex:0 0 22%" value="${l.qty != null ? l.qty : 1}">
   <input name="price" aria-label="Unit price (RM)" inputmode="decimal" placeholder="Unit price" style="flex:1;min-width:0" value="${l.unitPrice != null ? toCents(l.unitPrice) / 100 : ''}">
@@ -1284,19 +1336,29 @@ function docTotal() {
   $('#d-total').textContent = fmtC(fromCents(tot), d);
   $('#d-tnote').textContent = [tax ? 'includes SST ' + fmtC(fromCents(tax), d) : '', foreign(d) ? (num(d.fxRate) > 0 ? '= ' + fmt(fromCents(Math.round(tot * num(d.fxRate)))) : 'enter the rate') : ''].filter(Boolean).join(' · ');
 }
+// over the customer's credit limit? ask before issuing
+async function creditOk(custId, rows, d) {
+  const lim = toCents((S.rows.Customers.get(custId) || {}).creditLimit); if (!(lim > 0)) return true;
+  const sub = rows.reduce((a, l) => a + toCents(lineAmount(l.qty, l.unitPrice)), 0), disc = toCents(num(d.discount)), fx = num(d.fxRate) || 1;
+  const add = Math.round((Math.max(0, sub - disc) + docTax(rows.map(l => ({ amount: lineAmount(l.qty, l.unitPrice), taxRate: l.taxRate })), num(d.discount))) * (d.currency && d.currency !== 'MYR' ? fx : 1));
+  const owed = invoices().filter(i => i.customerId === custId && i.id !== d.id && billable(i)).reduce((a, i) => { const s = inv(i); return a + (['sent', 'partPaid'].includes(s.docStatus) ? toCents(s.balance) : 0); }, 0);
+  return owed + add <= lim || confirm(`${customer(custId).name} already owes ${fmt(fromCents(owed))}. With this invoice it is ${fmt(fromCents(owed + add))}, over their credit limit of ${fmt(fromCents(lim))}. Issue anyway?`);
+}
 async function saveDoc(form, status) {
   const d = Object.fromEntries(new FormData(form)), table = d.table, q = table === 'Quotes';
   const itemByName = n => (alive('Items').find(x => x.name.toLowerCase() === n.toLowerCase()) || {}).id || '';
-  const rows = [...form.querySelectorAll('.line')].map(r => ({ id: r.querySelector('[name=lid]').value, description: r.querySelector('[name=desc]').value.trim(), qty: num(r.querySelector('[name=qty]').value), unitPrice: fromCents(toCents(num(r.querySelector('[name=price]').value))), taxRate: num(r.querySelector('[name=taxRate]').value) })).filter(l => l.description);
+  const rows = [...form.querySelectorAll('.line')].map(r => ({ id: r.querySelector('[name=lid]').value, description: r.querySelector('[name=desc]').value.trim(), qty: num(r.querySelector('[name=qty]').value), unitPrice: fromCents(toCents(num(r.querySelector('[name=price]').value))), taxRate: num(r.querySelector('[name=taxRate]').value), depositId: r.querySelector('[name=depositId]').value })).filter(l => l.description);
   const fgn = d.currency && d.currency !== 'MYR'; if (fgn && !(num(d.fxRate) > 0)) return toast('Enter the exchange rate: 1 ' + d.currency + ' = how many RM');
   if (!rows.length) return toast('Add at least one line');
   if (rows.some(l => !(l.qty > 0))) return toast('Quantity must be above 0');
   const base = d.id ? S.rows[table].get(d.id) : {};
-  const doc = Object.assign({}, base, { customerId: d.customerId, issueDate: d.issueDate, discount: fromCents(toCents(num(d.discount))), project: (d.project || '').trim(), currency: fgn ? d.currency : '', fxRate: fgn ? String(num(d.fxRate)) : '' }, q ? { validUntil: d.validUntil, docStatus: base.docStatus || 'sent' }
+  if (num(d.retention) > 0 && !d.retentionDue) return toast('Type the retention amount and the date it is due');
+  if (!q && status === 'sent' && (!base.docStatus || base.docStatus === 'draft') && !(await creditOk(d.customerId, rows, d))) return;
+  const doc = Object.assign({}, base, d.retention != null ? { retention: num(d.retention) > 0 ? fromCents(toCents(num(d.retention))) : '', retentionDue: num(d.retention) > 0 ? d.retentionDue : '' } : {}, { customerId: d.customerId, issueDate: d.issueDate, discount: fromCents(toCents(num(d.discount))), project: (d.project || '').trim(), currency: fgn ? d.currency : '', fxRate: fgn ? String(num(d.fxRate)) : '' }, q ? { validUntil: d.validUntil, docStatus: base.docStatus || 'sent' }
     : { dueDate: d.docType === 'credit' ? '' : d.dueDate, docStatus: base.docStatus && base.docStatus !== 'draft' ? base.docStatus : status, docType: base.docType || d.docType || '', refId: base.refId || d.refId || '', quoteId: base.quoteId || d.quoteId || '' });
   const r = await save(table, doc, true);
   const keep = new Set();
-  for (const l of rows) { const old = l.id ? S.rows.InvoiceLines.get(l.id) : {}; const n = await save('InvoiceLines', Object.assign({}, old, { invoiceId: r.id, itemId: itemByName(l.description) || old.itemId || '', description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: lineAmount(l.qty, l.unitPrice), taxRate: l.taxRate }), true); keep.add(n.id); }
+  for (const l of rows) { const old = l.id ? S.rows.InvoiceLines.get(l.id) : {}; const n = await save('InvoiceLines', Object.assign({}, old, { invoiceId: r.id, itemId: itemByName(l.description) || old.itemId || '', description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: lineAmount(l.qty, l.unitPrice), taxRate: l.taxRate, depositId: l.depositId }), true); keep.add(n.id); }
   for (const l of linesOf(r.id)) if (!keep.has(l.id)) await save('InvoiceLines', Object.assign({}, l, { deletedAt: new Date().toISOString() }), true);
   // shown totals also kept on the row for the Sheet; the server works them out again
   const s = docState(r, linesOf(r.id), q ? [] : paysOf(r.id));
@@ -1409,7 +1471,7 @@ async function partBill(id, rest) {
     if (!(amt > 0) || amt > left) return toast('Type an amount above 0 and up to ' + fmt(fromCents(left)));
   }
   const desc = rest ? 'Balance for quotation ' + docNo(qd) : (billed ? 'Progress payment' : 'Deposit') + (pct ? ' ' + pct + '%' : '') + ' for quotation ' + docNo(qd);
-  const r = await save('Invoices', { customerId: qd.customerId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: 0, docStatus: 'sent', quoteId: id, subtotal: fromCents(amt), total: fromCents(amt) }, true);
+  const r = await save('Invoices', { customerId: qd.customerId, issueDate: today, dueDate: addDays(today, +c.terms || +(S.settings.defaultTerms || 14)), discount: 0, docStatus: 'sent', quoteId: id, docType: billed || rest ? '' : 'deposit', subtotal: fromCents(amt), total: fromCents(amt) }, true);
   await save('InvoiceLines', { invoiceId: r.id, description: desc, qty: 1, unitPrice: fromCents(amt), amount: fromCents(amt) }, true);
   await save('Quotes', Object.assign({}, qd, { docStatus: billed + amt >= total ? 'converted' : 'partBilled', convertedInvoiceId: r.id }));
   toast('Invoice made'); docView(r.id);
@@ -1482,22 +1544,24 @@ function viewPayroll() {
   <section class="card"><h2>Pay by the 15th of next month</h2>${all ? `<ul class="list" style="font-size:14px"><li><span class="grow">KWSP (EPF)</span><b>${money(fromCents(st.epf))}</b></li><li><span class="grow">PERKESO (SOCSO + EIS)</span><b>${money(fromCents(st.socso + st.eis))}</b></li><li><span class="grow">LHDN (PCB)</span><b>${money(fromCents(st.pcb))}</b></li>${st.zakat ? `<li><span class="grow">Zakat (state zakat body)</span><b>${money(fromCents(st.zakat))}</b></li>` : ''}</ul>
     ${paidTx ? `<span class="pill p-lime">Recorded ${esc(paidTx.date)}</span>` : '<button class="btn" data-act="paystat">Record this payment</button>'}` : '<p class="muted">Nothing yet.</p>'}<p class="muted" style="font-size:12px">From the KWSP and PERKESO tables and LHDN's PCB formula. Check against their calculators before paying.</p></section>
   <section class="card span2"><h2>Payslips</h2>${L.length ? `<ul class="list">${L.map(p => `<li><button class="item" data-act="slip" data-id="${p.id}"><span class="grow"><b>${esc((S.rows.Employees.get(p.employeeId) || {}).name || '?')}</b><br><span class="muted" style="font-size:13px">Gross ${money(fromCents(c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime')))}</span></span><span style="text-align:right"><b>${money(fromCents(slipNet(p)))}</b><br>${p.paidDate ? '<span class="pill p-lime">Paid</span>' : '<span class="pill p-grey">Not paid</span>'}</span></button></li>`).join('')}</ul>` : '<p class="empty">No payslips this month.</p>'}</section>
-  <section class="card span2"><h2>Staff</h2>${E.length ? `<ul class="list">${E.map(e => `<li><button class="item" data-act="emp" data-id="${e.id}"><span class="grow"><b>${esc(e.name)}</b><br><span class="muted" style="font-size:13px">${esc(e.position || '')}${e.endDate ? ' · left ' + esc(e.endDate) : ''}</span></span>${money(e.salary)}</button></li>`).join('')}</ul>` : '<p class="empty">No staff yet.</p>'}</section></div>`;
+  <section class="card span2"><h2>Staff</h2>${E.length ? `<ul class="list">${E.map(e => `<li><button class="item" data-act="emp" data-id="${e.id}"><span class="grow"><b>${esc(e.name)}</b><br><span class="muted" style="font-size:13px">${esc(e.position || '')}${e.endDate ? ' · left ' + esc(e.endDate) : ''}</span></span>${money(e.salary)}</button></li>`).join('')}</ul>` : '<p class="empty">No staff yet.</p>'}</section>${E.length ? payrollExtras() : ''}</div>`;
 }
 function empForm(id) {
   const e = id ? S.rows.Employees.get(id) : { startDate: todayMY() }, f = (k, l, t = 'text', x = '') => `<label for="e-${k}">${l}</label><input id="e-${k}" name="${k}" type="${t}" ${x} value="${esc(e[k] || '')}">`;
   openDlg(`<form id="empform"><h3 id="dlgtitle">${id ? 'Edit staff' : 'New staff'}</h3>${f('name', 'Name', 'text', 'required')}${f('position', 'Job')}${f('salary', 'Basic salary a month (RM)', 'text', 'inputmode="decimal" required')}
     <div class="row" style="gap:8px"><span class="grow">${f('startDate', 'Started', 'date')}</span><span class="grow">${f('endDate', 'Left', 'date')}</span></div>
-    ${f('phone', 'Phone (for WhatsApp)', 'tel')}${f('icNo', 'IC no.')}${f('bankAccount', 'Bank account')}${f('epfNo', 'EPF no.')}${f('socsoNo', 'SOCSO no.')}${f('taxNo', 'Tax no.')}
+    ${f('phone', 'Phone (for WhatsApp)', 'tel')}${f('staffNo', 'Staff no. (optional)')}${f('icNo', 'IC no. (or passport no.)')}${f('bankAccount', 'Bank account')}${f('epfNo', 'EPF no.')}${f('socsoNo', 'SOCSO no.')}${f('taxNo', 'Tax no.')}
     <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="over60" style="width:22px;min-height:22px" ${e.over60 === 'true' ? 'checked' : ''}> Aged 60 or more</label>
+    <label for="e-st">Employment (for CP8D)</label><select id="e-st" name="empStatus">${[['2', 'Permanent'], ['3', 'Contract'], ['4', 'Part time'], ['5', 'Intern'], ['1', 'Director / partner'], ['6', 'Other']].map(([v, l]) => `<option value="${v}" ${String(e.empStatus || '2') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+    ${f('retireDate', 'Retires / contract ends (blank: age 60 from IC)', 'date')}
     <label for="e-cat">Tax category (for PCB)</label><select id="e-cat" name="taxCategory">${[['1', 'Single'], ['2', 'Married, spouse not working'], ['3', 'Married, spouse working / divorced / widowed']].map(([v, l]) => `<option value="${v}" ${String(e.taxCategory || '1') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     ${f('children', 'Children (for PCB relief)', 'text', 'inputmode="numeric"')}${f('zakat', 'Zakat cut from salary each month (RM)', 'text', 'inputmode="decimal"')}${f('note', 'Note')}
     <input type="hidden" name="id" value="${esc(id || '')}"><div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delemp">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
 async function saveEmp(form) {
   const d = Object.fromEntries(new FormData(form)), sal = num(d.salary); if (!(sal > 0)) return toast('Type the salary');
-  const keep = ['name', 'position', 'phone', 'startDate', 'endDate', 'icNo', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'note'].reduce((o, k) => (o[k] = d[k].trim(), o), {});
-  await save('Employees', Object.assign({}, S.rows.Employees.get(d.id) || {}, keep, { salary: fromCents(toCents(sal)), over60: d.over60 ? 'true' : 'false', taxCategory: d.taxCategory || '1', children: Math.max(0, Math.floor(num(d.children))) || '', zakat: d.zakat.trim() === '' ? '' : fromCents(toCents(num(d.zakat))) }));
+  const keep = ['name', 'position', 'staffNo', 'phone', 'startDate', 'endDate', 'icNo', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'note'].reduce((o, k) => (o[k] = d[k].trim(), o), {});
+  await save('Employees', Object.assign({}, S.rows.Employees.get(d.id) || {}, keep, { salary: fromCents(toCents(sal)), over60: d.over60 ? 'true' : 'false', empStatus: d.empStatus || '2', retireDate: d.retireDate, taxCategory: d.taxCategory || '1', children: Math.max(0, Math.floor(num(d.children))) || '', zakat: d.zakat.trim() === '' ? '' : fromCents(toCents(num(d.zakat))) }));
   dlg.close(); toast('Saved'); render();
 }
 // this year's earlier payslips of one staff member, for PCB and the year-to-date lines
@@ -1537,8 +1601,8 @@ async function saveSlip(form, quiet) {
 const salaryCat = () => (expCats().find(c => /salar|wage|gaji|staff|payroll/i.test(c.name)) || {}).id;
 function salForm(id) {
   const A = accounts(); if (!A.length) return toast('Add an account first');
-  const m = S.payMonth || monthOf(todayMY()), p = id && S.rows.Payslips.get(id), st = statOf(slips(m)), amt = p ? slipNet(p) : st.epf + st.socso + st.eis + st.pcb + st.zakat;
-  openDlg(`<form id="salform"><h3 id="dlgtitle">${p ? 'Pay ' + esc((S.rows.Employees.get(p.employeeId) || {}).name || '') : 'Pay KWSP, PERKESO and LHDN'}</h3><p class="mid">${money(fromCents(amt))}</p>
+  const m = S.payMonth || monthOf(todayMY()), p = id && S.rows.Payslips.get(id), st = statOf(slips(m)), amt = p ? slipNet(p) : st.epf + st.socso + st.eis + st.pcb + st.zakat, cl = p ? unpaidClaims(p.employeeId).reduce((a, c) => a + toCents(c.amount), 0) : 0;
+  openDlg(`<form id="salform"><h3 id="dlgtitle">${p ? 'Pay ' + esc((S.rows.Employees.get(p.employeeId) || {}).name || '') : 'Pay KWSP, PERKESO and LHDN'}</h3><p class="mid">${money(fromCents(amt + cl))}</p>${cl ? `<p class="muted" style="font-size:13px">Net pay ${fmt(fromCents(amt))} + staff claims ${fmt(fromCents(cl))} (each saved as its own expense)</p>` : ''}
     <label for="py-date">Date</label><input id="py-date" type="date" name="date" required value="${todayMY()}">
     <label for="py-cat">Category</label><select id="py-cat" name="categoryId" required>${opt(expCats(), salaryCat(), 'Choose…')}</select>
     <label for="py-acc">Paid from</label><select id="py-acc" name="accountId">${opt(A, (A.find(a => !isCash(a)) || A[0]).id)}</select>
@@ -1550,6 +1614,7 @@ async function saveSal(form) {
   if (p) {
     const e = S.rows.Employees.get(p.employeeId) || {}, t = await save('Transactions', { kind: 'expense', date: d.date, amount: fromCents(slipNet(p)), categoryId: d.categoryId, accountId: d.accountId, shop: 'Salary ' + (e.name || ''), note: 'Net pay ' + p.month });
     await save('Payslips', Object.assign({}, p, { paidDate: d.date, accountId: d.accountId, txId: t.id }));
+    await payClaims(p.employeeId, d);
   } else await save('Transactions', { kind: 'expense', date: d.date, amount: fromCents(st.epf + st.socso + st.eis + st.pcb + st.zakat), categoryId: d.categoryId, accountId: d.accountId, shop: 'Statutory ' + d.month, note: `EPF ${fmt(fromCents(st.epf))}, SOCSO ${fmt(fromCents(st.socso))}, EIS ${fmt(fromCents(st.eis))}, PCB ${fmt(fromCents(st.pcb))}${st.zakat ? ', zakat ' + fmt(fromCents(st.zakat)) : ''}` });
   dlg.close(); toast('Expense saved'); render();
 }
@@ -1738,6 +1803,7 @@ function partyForm(table, id) {
     <label for="c-e">Email</label><input id="c-e" name="email" type="email" value="${esc(c.email || '')}">
     <label for="c-a">Address</label><textarea id="c-a" name="address" rows="3">${esc(c.address || '')}</textarea>
     <label for="c-t">Payment terms (days)</label><input id="c-t" name="terms" type="number" min="0" value="${esc(c.terms)}">
+    ${table === 'Customers' ? `<label for="c-lim">Credit limit (RM, optional)</label><input id="c-lim" name="creditLimit" inputmode="decimal" placeholder="No limit" value="${toCents(c.creditLimit) / 100 || ''}">` : ''}
     <label for="c-tin">TIN (for e-Invoice, optional)</label><input id="c-tin" name="tin" value="${esc(c.tin || '')}">
     <label for="c-reg">SSM / IC no. (optional)</label><input id="c-reg" name="regNo" value="${esc(c.regNo || '')}">
     <input type="hidden" name="id" value="${esc(id || '')}">
@@ -1755,10 +1821,14 @@ function itemForm(id) {
     <div class="row" style="gap:8px"><span class="grow"><label for="i-oq">Opening qty</label><input id="i-oq" name="openingQty" inputmode="decimal" value="${esc(x.openingQty || '')}" placeholder="0"></span>
       <span class="grow"><label for="i-cp">Cost each (RM)</label><input id="i-cp" name="costPrice" inputmode="decimal" value="${esc(x.costPrice || '')}" placeholder="0.00"></span>
       <span class="grow"><label for="i-rl">Warn at</label><input id="i-rl" name="reorderLevel" inputmode="decimal" value="${esc(x.reorderLevel || '')}" placeholder="e.g. 5"></span></div>
+    <details id="pcalc"><summary style="margin-top:12px;cursor:pointer">Price calculator</summary><p class="muted" style="font-size:13px;margin:4px 0">The price that leaves your margin after platform fees (e.g. Shopee commission + transaction fee).</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap"><span style="flex:1 1 45%"><label for="pc-c">Cost each (RM)</label><input id="pc-c" inputmode="decimal" value="${esc(x.costPrice || '')}"></span><span style="flex:1 1 45%"><label for="pc-f">Fees %</label><input id="pc-f" inputmode="decimal" placeholder="e.g. 15"></span>
+      <span style="flex:1 1 45%"><label for="pc-x">Fixed fee each (RM)</label><input id="pc-x" inputmode="decimal" placeholder="e.g. 1.00"></span><span style="flex:1 1 45%"><label for="pc-m">Margin wanted %</label><input id="pc-m" inputmode="decimal" placeholder="e.g. 20"></span></div>
+      <p id="pc-out" role="status" style="margin:10px 0 6px"></p><button type="button" class="btn" data-act="usecalc">Use this price</button></details>
     <input type="hidden" name="id" value="${esc(id || '')}">
     <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delitem">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
-const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['nature', 'Nature of business'], ['ssmNo', 'SSM registration no.'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
+const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['nature', 'Nature of business'], ['ssmNo', 'SSM registration no.'], ['employerNo', 'Employer no. (E) at LHDN, for EA and CP8D'], ['lhdnBranch', 'LHDN branch (state) for EA'], ['eaOfficer', 'Officer who signs the EA forms'], ['eaOfficerTitle', 'Their designation'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
   ['bankDetails', 'Bank details on invoices'], ['invoicePrefix', 'Invoice prefix'], ['quotePrefix', 'Quotation prefix'], ['defaultTerms', 'Default payment terms (days)'], ['invoiceNote', 'Note at the bottom of invoices'],
   ['fyEnd', 'Financial year end (MM-DD)'], ['tin', 'TIN (e-Invoice)'], ['msic', 'MSIC code (e-Invoice)'], ['sstNo', 'SST registration no. (turns on SST on invoice lines)'], ['sstRate', 'Usual SST rate % for new lines (e.g. 8)'],
   ['#', 'Approvals and reports'], ['approvalMode', 'Approvals'], ['framework', 'Reporting standard'], ['eclRates', 'MFRS expected credit loss % (not due, 1–30, 31–60, 61–90, over 90 days)'], ['transitionDate', 'MFRS transition date (optional)'],
@@ -1835,7 +1905,313 @@ const ACT = {
   delitem: (_, b) => softDelete('Items', b.closest('form').elements.id.value, 'item'),
   addline: () => { $('#lines').insertAdjacentHTML('beforeend', lineRow({})); $('#lines').lastElementChild.querySelector('input[name=desc]').focus(); docTotal(); },
   rmline: (_, b) => { if ($('#lines').children.length > 1) b.closest('.line').remove(); docTotal(); },
+  takedep: () => takeDeposit(),
+  sclaim: id => staffClaimForm(id), delsclaim: (_, b) => softDelete('Claims', b.closest('form').elements.id.value, 'claim'),
+  leave: id => leaveForm(id), delleave: (_, b) => softDelete('Leaves', b.closest('form').elements.id.value, 'leave'),
+  ea: id => printEa(id), cp8d: () => cp8dTxt(), eayear: id => { S.eaYear = String(+eaYear() + +id); render(); },
+  renew: id => renewForm(id), renewed: id => renewed(id), delrenew: (_, b) => softDelete('Renewals', b.closest('form').elements.id.value, 'renewal'),
+  loannew: () => accountForm(null, { type: 'loan', name: 'Hire purchase' }), loanset: id => loanForm(id), loanpay: id => loanPayForm(id),
+  po: () => poForm(), poedit: id => poForm(id), poview: id => poView(id), porecv: id => poRecvForm(id), poprint: id => printPo(id),
+  pocancel: async id => { if (!confirm('Cancel this order?')) return; await save('PurchaseOrders', Object.assign({}, S.rows.PurchaseOrders.get(id), { docStatus: 'cancelled' })); poView(id); },
+  poaddline: () => { $('#polines').insertAdjacentHTML('beforeend', poLine({})); $('#polines').lastElementChild.querySelector('input[name=desc]').focus(); },
+  pormline: (_, b) => { if ($('#polines').children.length > 1) b.closest('.line').remove(); },
+  zrate: id => { S.zakatRate = id; render(); },
+  zpay: async id => { const c = await catNamed('Zakat perniagaan', 'expense', 'tax'); expenseForm(null, false, { amount: fromCents(+id), categoryId: c.id, shop: 'Zakat perniagaan' }); },
+  usecalc: () => { const v = $('#pc-out').dataset.price; if (v) { $('#i-p').value = v; toast('Price set: save the item'); } },
 };
+// a later invoice takes off a deposit invoice the customer already has: a minus line at the deposit's amount before SST
+function takeDeposit() {
+  const f = $('#docform'), cid = f.elements.customerId.value, cur = f.currency.value || 'MYR', used = new Set(alive('InvoiceLines').map(l => l.depositId).filter(Boolean));
+  [...f.querySelectorAll('[name=depositId]')].forEach(x => x.value && used.add(x.value));
+  const D = invoices().filter(i => i.customerId === cid && i.docType === 'deposit' && issued(i) && i.docStatus !== 'void' && !used.has(i.id) && (i.currency || 'MYR') === cur);
+  if (!D.length) return toast('No deposit invoice for this customer to take off');
+  const i = D[0], L = linesOf(i.id), net = Math.max(0, L.reduce((a, l) => a + toCents(l.amount), 0) - toCents(i.discount));
+  // shortcut: one deposit per tap, oldest first; SST rate taken from its first line
+  $('#lines').insertAdjacentHTML('beforeend', lineRow({ description: 'Less deposit ' + docNo(i), qty: 1, unitPrice: -fromCents(net), taxRate: (L[0] || {}).taxRate || 0, depositId: i.id })); docTotal();
+}
+// working days between two dates, Monday to Friday
+const weekdays = (a, b) => { let n = 0; for (let d = a; d && d <= b && n < 400; d = addDays(d, 1)) { const w = new Date(d + 'T00:00:00Z').getUTCDay(); if (w && w < 6) n++; } return n; };
+
+/* ================= staff claims, leave, year end, renewals, loans, purchase orders ================= */
+const empName = id => (S.rows.Employees.get(id) || {}).name || '?';
+const fileBtns = `<div class="row" style="gap:8px"><label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">📷 Camera<input type="file" accept="image/*" capture="environment" name="cam" class="hide"></label>
+  <label class="btn" style="margin:0;display:flex;align-items:center;color:var(--text)">Upload<input type="file" accept="image/*,application/pdf" name="file" class="hide"></label></div><div id="preview"></div>`;
+const btnRow = (del, label = 'Save') => `<div class="row" style="margin-top:18px;gap:8px">${del || ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">${label}</button></div>`;
+
+/* --- staff claims: staff paid from their own pocket; paid back with their salary --- */
+const unpaidClaims = empId => alive('Claims').filter(c => !c.txId && c.employeeId === empId);
+function staffClaimForm(id) {
+  const E = staff(); if (!E.length) return toast('Add staff first');
+  const c = id ? S.rows.Claims.get(id) : { date: todayMY(), employeeId: E[0].id }; pendingFile = null;
+  openDlg(`<form id="sclaimform"><h3 id="dlgtitle">${id ? 'Edit claim' : 'Staff claim'}</h3><p class="muted" style="font-size:13px;margin:0">Staff paid from their own pocket. It is paid back with their next salary.</p>
+    <label for="sc-e">Staff</label><select id="sc-e" name="employeeId">${opt(E, c.employeeId)}</select>
+    <label for="sc-a">Amount (RM)</label><input id="sc-a" class="amount" name="amount" inputmode="decimal" required value="${c.amount != null ? toCents(c.amount) / 100 : ''}">
+    <label for="sc-d">Date</label><input id="sc-d" type="date" name="date" required value="${esc(c.date)}">
+    <label for="sc-c">Category</label><select id="sc-c" name="categoryId" required>${opt(expCats(), c.categoryId, 'Choose…')}</select>
+    <label for="sc-n">What for</label><input id="sc-n" name="note" value="${esc(c.note || '')}">
+    <label>Receipt</label>${c.fileUrl ? `<p><a href="${esc(c.fileUrl)}" target="_blank" rel="noopener">View receipt ↗</a></p>` : ''}${fileBtns}
+    <input type="hidden" name="id" value="${esc(id || '')}">${btnRow(id && !c.txId ? '<button type="button" class="btn danger" data-act="delsclaim">Delete</button>' : '')}</form>`);
+}
+async function saveStaffClaim(f) {
+  const d = Object.fromEntries(new FormData(f)), amt = num(d.amount); if (!(amt > 0)) return toast('Enter an amount above 0');
+  const r = await save('Claims', Object.assign({}, S.rows.Claims.get(d.id) || {}, { employeeId: d.employeeId, date: d.date, amount: fromCents(toCents(amt)), categoryId: d.categoryId, note: d.note.trim() }));
+  if (pendingFile) await queue({ type: 'file', table: 'Claims', id: r.id, mime: pendingFile.mime, data: pendingFile.data });
+  dlg.close(); toast('Claim saved'); render();
+}
+// with a salary payment: each unpaid claim becomes its own expense, in its own category
+async function payClaims(empId, d) {
+  for (const c of unpaidClaims(empId)) {
+    const t = await save('Transactions', { kind: 'expense', date: d.date, amount: c.amount, categoryId: c.categoryId, accountId: d.accountId, shop: 'Claim ' + empName(empId), note: 'Staff claim ' + c.date + (c.note ? ' · ' + c.note : ''), fileId: c.fileId || '', fileUrl: c.fileUrl || '' });
+    await save('Claims', Object.assign({}, c, { txId: t.id }));
+  }
+}
+
+/* --- leave (Employment Act 1955 s.60E / s.60F minimums) --- */
+const LEAVES = { annual: 'Annual', sick: 'Sick', hospital: 'Hospital', unpaid: 'Unpaid', other: 'Other' };
+const leaveUsed = (empId, year, type) => alive('Leaves').filter(l => l.employeeId === empId && l.type === type && String(l.fromDate).slice(0, 4) === String(year)).reduce((a, l) => a + (Number(l.days) || 0), 0);
+function leaveForm(id) {
+  const E = staff(); if (!E.length) return toast('Add staff first');
+  const l = id ? S.rows.Leaves.get(id) : { employeeId: E[0].id, type: 'annual', fromDate: todayMY(), toDate: todayMY(), days: 1 };
+  openDlg(`<form id="leaveform"><h3 id="dlgtitle">${id ? 'Edit leave' : 'Leave'}</h3>
+    <label for="lv-e">Staff</label><select id="lv-e" name="employeeId">${opt(E, l.employeeId)}</select>
+    <label for="lv-t">Type</label><select id="lv-t" name="type">${Object.entries(LEAVES).map(([k, v]) => `<option value="${k}" ${l.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <div class="row" style="gap:8px"><span class="grow"><label for="lv-f">From</label><input id="lv-f" type="date" name="fromDate" required value="${esc(l.fromDate)}"></span><span class="grow"><label for="lv-to">To</label><input id="lv-to" type="date" name="toDate" required value="${esc(l.toDate)}"></span></div>
+    <label for="lv-d">Working days</label><input id="lv-d" name="days" inputmode="decimal" required value="${esc(l.days)}">
+    <label for="lv-n">Note</label><input id="lv-n" name="note" value="${esc(l.note || '')}">
+    <input type="hidden" name="id" value="${esc(id || '')}">${btnRow(id ? '<button type="button" class="btn danger" data-act="delleave">Delete</button>' : '')}</form>`);
+}
+async function saveLeave(f) {
+  const d = Object.fromEntries(new FormData(f)), n = num(d.days);
+  if (d.toDate < d.fromDate) return toast('“To” is before “From”'); if (!(n > 0)) return toast('Type the working days');
+  await save('Leaves', Object.assign({}, S.rows.Leaves.get(d.id) || {}, { employeeId: d.employeeId, type: d.type, fromDate: d.fromDate, toDate: d.toDate, days: n, note: d.note.trim() }));
+  dlg.close(); toast('Leave saved'); render();
+}
+
+/* --- year end: EA form per staff member and the CP8D list for LHDN --- */
+function yearPay(empId, y) {
+  return alive('Payslips').filter(p => p.employeeId === empId && String(p.month).slice(0, 4) === String(y)).reduce((a, p) => ({ gross: a.gross + c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime'), salary: a.salary + c$(p, 'basic') + c$(p, 'overtime'), allowance: a.allowance + c$(p, 'allowance'), epf: a.epf + c$(p, 'epfEe'), socso: a.socso + c$(p, 'socsoEe'), eis: a.eis + c$(p, 'eisEe'), pcb: a.pcb + c$(p, 'pcb'), zakat: a.zakat + c$(p, 'zakat'), n: a.n + 1 }), { gross: 0, salary: 0, allowance: 0, epf: 0, socso: 0, eis: 0, pcb: 0, zakat: 0, n: 0 });
+}
+const eaYear = () => S.eaYear || String(new Date().getFullYear() - (new Date().getMonth() < 3 ? 1 : 0));
+const dmy = d => String(d || '').split('-').reverse().join('-');
+// LHDN Borang EA (C.P.8A, Pin. 2023), private sector: same sections, numbering and wording as the official form
+function printEa(empId) {
+  const y = eaYear(), e = S.rows.Employees.get(empId) || {}, s = S.settings, t = yearPay(empId, y), w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print');
+  const M = c => c ? (c / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-', kids = Math.max(0, Math.floor(+e.children || 0));
+  const ic = String(e.icNo || '').replace(/\D/g, ''), isIc = ic.length === 12, part = (e.startDate || '') > y + '-01-01' || (e.endDate && e.endDate.slice(0, 4) === y);
+  const n = staff().filter(x => yearPay(x.id, y).n).findIndex(x => x.id === empId) + 1;
+  const L = (k, l, v, x = '') => `<tr><td class="k">${k}</td><td>${l}</td><td class="v">${v}</td>${x}</tr>`, H = (k, l, sub = '') => `<tr class="h"><td class="k"><b>${k}</b></td><td colspan="2"><b>${l}</b>${sub ? '<br><small>' + sub + '</small>' : ''}</td></tr>`;
+  const F = (l, v) => `<span class="f"><span>${l}</span><b>${esc(v || '-')}</b></span>`;
+  w.document.write(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>EA ${esc(e.name || '')} ${y}</title>
+  <style>@page{size:A4;margin:12mm}body{font:11.5px system-ui,sans-serif;max-width:780px;margin:16px auto;padding:0 12px;color:#111}table{width:100%;border-collapse:collapse}td{padding:3px 4px;vertical-align:top}
+  .k{width:28px}.v{width:120px;text-align:right;border-bottom:1px dotted #888;font-variant-numeric:tabular-nums}.h td{padding-top:10px}.h .k b{background:#111;color:#fff;padding:1px 6px}
+  .f{display:flex;gap:6px;padding:2px 0}.f span{color:#444;white-space:nowrap}.f b{flex:1;border-bottom:1px dotted #888;font-weight:600}.g{display:grid;grid-template-columns:1fr 1fr;column-gap:18px}
+  .bar{background:#111;color:#fff;text-align:center;font-weight:700;padding:4px;margin:8px 0}.box{border:1px solid #111;padding:8px;margin-top:14px}
+  @media print{body{font-size:10px;margin:0}td{padding:1.5px 4px}.h td{padding-top:6px}.f{padding:1px 0}.bar{margin:5px 0;-webkit-print-color-adjust:exact;print-color-adjust:exact}.h .k b{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style>
+  <table><tr><td style="width:33%">(C.P.8A - Pin. 2023)</td><td style="text-align:center">MALAYSIA<br><b style="font-size:16px">INCOME TAX</b></td><td style="text-align:right"><b>PRIVATE SECTOR Employee's<br>Statement of Remuneration</b> <b style="font-size:26px">EA</b></td></tr></table>
+  <div class="g">${F('Serial No.', y + '-' + String(n).padStart(3, '0'))}${F("Employee's Tax Identification No. (TIN)", e.taxNo)}${F("Employer's No. E", s.employerNo)}${F('LHDNM State', s.lhdnBranch)}</div>
+  <p style="text-align:center;margin:6px 0 0"><b>STATEMENT OF REMUNERATION FROM EMPLOYMENT FOR THE YEAR ENDED 31 DECEMBER ${y}</b></p>
+  <div class="bar">THIS FORM EA MUST BE PREPARED AND PROVIDED TO THE EMPLOYEE FOR INCOME TAX PURPOSE</div>
+  <table>${H('A', 'PARTICULARS OF EMPLOYEE')}</table>
+  ${F('1. Full Name of Employee / Pensioner (Mr./Miss/Madam)', e.name)}<div class="g">${F('2. Job Designation', e.position)}${F('3. Staff No. / Payroll No.', e.staffNo)}${F('4. New I.C. No', isIc ? ic.replace(/^(\d{6})(\d{2})(\d{4})$/, '$1-$2-$3') : '')}${F('5. Passport No.', isIc ? '' : e.icNo)}${F('6. EPF No.', e.epfNo)}${F('7. SOCSO No.', e.socsoNo)}${F('8. Number of children qualified for tax relief', kids || '-')}
+  <span>${part ? `9. Period of employment less than a year:${F('(a) Date of commencement', e.startDate > y + '-01-01' ? dmy(e.startDate) : '')}${F('(b) Date of cessation', e.endDate && e.endDate.slice(0, 4) === y ? dmy(e.endDate) : '')}` : ''}</span></div>
+  <table>${H('B', 'EMPLOYMENT INCOME, BENEFITS AND LIVING ACCOMMODATION', '(Excluding Tax Exempt Allowances / Perquisites / Gifts / Benefits)')}<tr><td></td><td></td><td class="v" style="border:0"><b>RM</b></td></tr>
+    ${L('1.', '(a) Gross salary, wages or leave pay (including overtime pay)', M(t.salary))}${L('', '(b) Fees (including director fees), commission or bonus', '-')}
+    ${L('', '(c) Gross tips, perquisites, awards / rewards or other allowances' + (t.allowance ? ' (Details of payment: allowances)' : ''), M(t.allowance))}${L('', '(d) Income tax borne by the employer in respect of his employee', '-')}
+    ${L('', '(e) Employee Share Option Scheme (ESOS) benefit', '-')}${L('', '(f) Gratuity', '-')}${L('2.', 'Details of arrears and others for preceding years paid in the current year', '-')}
+    ${L('3.', 'Benefits in kind', '-')}${L('4.', 'Value of living accommodation provided', '-')}${L('5.', 'Refund from unapproved Provident / Pension Fund', '-')}${L('6.', 'Compensation for loss of employment', '-')}
+    ${H('C', 'PENSION AND OTHERS')}${L('1.', 'Pension', '-')}${L('2.', 'Annuities or other periodical payments', '-')}<tr><td></td><td><b>TOTAL</b></td><td class="v" style="border-top:1px solid #111;border-bottom:3px double #111"><b>${M(t.gross)}</b></td></tr>
+    ${H('D', 'TOTAL DEDUCTION')}${L('1.', 'Monthly tax deductions (MTD) remitted to LHDNM', M(t.pcb))}${L('2.', 'CP38 deductions remitted to LHDNM', '-')}${L('3.', '<i>Zakat</i> paid via salary deduction', M(t.zakat))}
+    ${L('4.', 'Approved donations / gifts / contributions via salary deduction', '-')}${L('5.', 'Total claim for deduction by employee via Form TP1 in respect of: (a) Relief RM - &nbsp; (b) <i>Zakat</i> other than that paid via monthly salary deduction RM -', '')}
+    ${L('6.', 'Total qualifying child relief', kids ? M(kids * 200000) : '-')}
+    ${H('E', 'CONTRIBUTIONS PAID BY EMPLOYEE TO APPROVED PROVIDENT / PENSION FUND AND SOCSO')}${L('1.', 'Name of Provident Fund: <b>KUMPULAN WANG SIMPANAN PEKERJA (KWSP)</b><br>Amount of compulsory contribution paid (state the employee\'s share of contribution only)', 'RM ' + M(t.epf))}
+    ${L('2.', 'SOCSO: Amount of compulsory contribution paid (state the employee\'s share of contribution only)', 'RM ' + M(t.socso + t.eis))}
+    ${H('F', 'TOTAL TAX EXEMPT ALLOWANCES / PERQUISITES / GIFTS / BENEFITS')}<tr><td></td><td></td><td class="v">RM -</td></tr></table>
+  <div class="g" style="align-items:end"><div>${F('Date:', dmy(todayMY()))}</div><div class="box">${F('Name of Officer', s.eaOfficer)}${F('Designation', s.eaOfficerTitle)}${F('Name and Address of Employer', s.businessName)}<div style="padding-left:8px">${esc(s.address || '').replace(/\n/g, '<br>')}</div>${F("Employer's Telephone No.", s.phone)}</div></div>
+  <p style="color:#777;font-size:10px;margin-top:10px">Made from ${t.n} payslip${t.n === 1 ? '' : 's'}. The app does not record bonus, benefits in kind, housing, ESOS, CP38, donations or tax-exempt allowances: if any were given, write them on this form before handing it over. SOCSO includes EIS (SIP) as LHDN's notes ask.</p><script>onload=()=>print()<\/script>`);
+  w.document.close();
+}
+function cp8dTxt() {
+  const y = eaYear(), E = String(S.settings.employerNo || '').replace(/\D/g, ''), rows = staff().map(e => [e, yearPay(e.id, y)]).filter(([, t]) => t.n);
+  if (!rows.length) return toast('No payslips in ' + y);
+  if (!E) { toast('Type your employer no. (E) in the business profile first'); return profileForm(); }
+  const miss = rows.filter(([e]) => !retireDate(e, y)).map(([e]) => e.name); if (miss.length) return toast('Type the IC no. or retirement date for ' + miss.join(', '));
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.map(([e, t]) => cp8dLine(e, t, retireDate(e, y))).join('\r\n') + '\r\n'], { type: 'text/plain' }));
+  a.download = 'P' + E + '_' + y + '.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast('Upload this file in e-Data Praisi (MyTax) by 31 March');
+}
+function payrollExtras() {
+  const E = staff(), y = new Date().getFullYear(), C = alive('Claims').filter(c => !c.txId), ey = eaYear(), withPay = E.filter(e => yearPay(e.id, ey).n);
+  const bal = e => { const t = leaveEntitlement(e.startDate, y); return `Annual ${t.annual - leaveUsed(e.id, y, 'annual')} of ${t.annual} left · sick ${t.sick - leaveUsed(e.id, y, 'sick')} of ${t.sick}`; };
+  const recent = alive('Leaves').sort((a, b) => String(b.fromDate).localeCompare(a.fromDate)).slice(0, 6);
+  return `<section class="card span2"><div class="row spread"><h2>Staff claims to pay back</h2><button class="btn" data-act="sclaim">+ Claim</button></div>
+    ${C.length ? `<ul class="list">${C.map(c => `<li><button class="item" data-act="sclaim" data-id="${c.id}"><span class="grow"><b>${esc(empName(c.employeeId))}</b><br><span class="muted" style="font-size:13px">${esc(c.date)} · ${esc((cat(c.categoryId) || {}).name || '')}${c.note ? ' · ' + esc(c.note) : ''}</span></span><b>${money(c.amount)}</b></button></li>`).join('')}</ul><p class="muted" style="font-size:13px">Paid back when you pay each person's salary.</p>` : '<p class="muted">None waiting.</p>'}</section>
+  <section class="card span2"><div class="row spread"><h2>Leave ${y}</h2><button class="btn" data-act="leave">+ Leave</button></div>
+    ${E.filter(e => !e.endDate).length ? `<ul class="list">${E.filter(e => !e.endDate).map(e => `<li><span class="grow"><b>${esc(e.name)}</b><br><span class="muted" style="font-size:13px">${bal(e)}</span></span></li>`).join('')}</ul>` : ''}
+    ${recent.length ? `<h3 style="margin-top:12px">Recent</h3><ul class="list">${recent.map(l => `<li><button class="item" data-act="leave" data-id="${l.id}"><span class="grow">${esc(empName(l.employeeId))} · ${LEAVES[l.type] || esc(l.type)}<br><span class="muted" style="font-size:13px">${esc(l.fromDate)}${l.toDate !== l.fromDate ? ' to ' + esc(l.toDate) : ''}</span></span><b>${esc(l.days)} d</b></button></li>`).join('')}</ul>` : ''}
+    <p class="muted" style="font-size:12px">Minimums from the Employment Act 1955: annual 8 / 12 / 16 days (under 2, 2 to 5, over 5 years), first year by months worked; sick 14 / 18 / 22; hospital up to 60.</p></section>
+  <section class="card span2"><div class="row spread"><h2>Year end ${esc(ey)}</h2><span class="row" style="gap:6px"><button class="iconbtn" aria-label="Previous year" data-act="eayear" data-id="-1">‹</button><button class="iconbtn" aria-label="Next year" data-act="eayear" data-id="1">›</button></span></div>
+    <p class="muted" style="font-size:13px">EA forms go to staff by 28 February; CP8D goes to LHDN by 31 March.</p>
+    ${withPay.length ? `<ul class="list">${withPay.map(e => `<li><span class="grow"><b>${esc(e.name)}</b><br><span class="muted" style="font-size:13px">Gross ${money(fromCents(yearPay(e.id, ey).gross))}</span></span><button class="btn" data-act="ea" data-id="${e.id}">EA form</button></li>`).join('')}</ul><button class="btn" style="margin-top:8px" data-act="cp8d">CP8D file for e-Data Praisi</button>` : `<p class="muted">No payslips in ${esc(ey)}.</p>`}</section>`;
+}
+
+/* --- renewals: licences, insurance, road tax… --- */
+const renewDue = r => r.dueDate && r.dueDate <= addDays(todayMY(), Number(r.remindDays) || 30);
+function viewRenewals() {
+  const R = alive('Renewals').sort((a, b) => String(a.dueDate).localeCompare(b.dueDate)), today = todayMY();
+  const tag = r => r.dueDate < today ? '<span class="pill p-coral">Expired</span>' : renewDue(r) ? `<span class="pill p-amber">${daysBetween(today, r.dueDate)} days</span>` : '';
+  return `<div class="card"><div class="row spread"><h2>Renewals</h2><button class="btn primary" data-act="renew">+ Add</button></div>
+    <p class="muted" style="font-size:13px">SSM, business licence, insurance, road tax, domain… Shown in Alerts before they are due.</p>
+    ${R.length ? `<ul class="list">${R.map(r => `<li style="flex-wrap:wrap"><button class="item" data-act="renew" data-id="${r.id}"><span class="grow"><b>${esc(r.name)}</b><br><span class="muted" style="font-size:13px">due ${esc(r.dueDate)}${r.repeat === 'once' ? '' : ' · every year'}${r.note ? ' · ' + esc(r.note) : ''}</span></span>${tag(r)}</button>${renewDue(r) ? `<button class="btn" data-act="renewed" data-id="${r.id}">Renewed</button>` : ''}</li>`).join('')}</ul>` : '<p class="empty">Nothing yet.</p>'}</div>`;
+}
+function renewForm(id) {
+  const r = id ? S.rows.Renewals.get(id) : { repeat: 'yearly', remindDays: 30, dueDate: '' };
+  openDlg(`<form id="renewform"><h3 id="dlgtitle">${id ? 'Edit renewal' : 'New renewal'}</h3>
+    <label for="rn-n">What</label><input id="rn-n" name="name" required placeholder="e.g. SSM renewal" value="${esc(r.name || '')}">
+    <label for="rn-d">Due / expires on</label><input id="rn-d" type="date" name="dueDate" required value="${esc(r.dueDate)}">
+    <label for="rn-r">Repeats</label><select id="rn-r" name="repeat"><option value="yearly">Every year</option><option value="once" ${r.repeat === 'once' ? 'selected' : ''}>Once</option></select>
+    <label for="rn-x">Remind me (days before)</label><input id="rn-x" name="remindDays" inputmode="numeric" value="${esc(r.remindDays)}">
+    <label for="rn-o">Note</label><input id="rn-o" name="note" value="${esc(r.note || '')}">
+    <input type="hidden" name="id" value="${esc(id || '')}">${btnRow(id ? '<button type="button" class="btn danger" data-act="delrenew">Delete</button>' : '')}</form>`);
+}
+async function renewed(id) {
+  const r = S.rows.Renewals.get(id);
+  await save('Renewals', Object.assign({}, r, r.repeat === 'once' ? { deletedAt: new Date().toISOString() } : { dueDate: nextYear(r.dueDate) }));
+  toast(r.repeat === 'once' ? 'Done' : 'Next due ' + nextYear(r.dueDate)); render();
+}
+
+/* --- loans and hire purchase: the schedule splits each instalment into interest (an expense) and principal (pays the loan down) --- */
+const instalments = a => alive('Transactions').filter(t => t.kind === 'transfer' && t.toAccountId === a.id && /^Instalment \d+/.test(t.note || '')).length;
+const instDate = (a, k) => { const m = addMonths(a.loanStart.slice(0, 7), k - 1), d = Math.min(+a.loanStart.slice(8), 28); return m + '-' + String(d).padStart(2, '0'); };   // shortcut: day capped at 28 so every month has it
+function viewLoans() {
+  const L = accounts().filter(a => a.type === 'loan');
+  if (!L.length) return `<div class="card"><h2>Loans &amp; hire purchase</h2><p class="muted">Add an account of type Loan (Settings → Accounts) for each loan or car on hire purchase, with what you owe as a negative opening balance. Then set its schedule here.</p><button class="btn primary" data-act="loannew">Add a loan</button></div>`;
+  return `<div class="bento">${L.map(a => { const owe = -balance(a, txs());
+    if (!+a.loanAmount) return `<section class="card span2"><h2>${esc(a.name)}</h2><div class="big">${money(owe)}</div><p class="muted">Owed. Set the schedule to split each instalment into interest and principal.</p><button class="btn primary" data-act="loanset" data-id="${a.id}">Set schedule</button></section>`;
+    const R = loanRows(a), n = instalments(a), next = R[n], int = R.slice(0, n).reduce((s, r) => s + r.interest, 0);
+    return `<section class="card span2"><div class="row spread"><h2>${esc(a.name)}</h2><button class="btn" data-act="loanset" data-id="${a.id}">Edit</button></div><div class="big">${money(owe)}</div>
+      <p class="muted" style="font-size:13px">${a.loanMethod === 'reducing' ? 'Bank loan (reducing balance)' : 'Hire purchase (flat rate, Rule of 78)'} · ${esc(a.loanRate)}% · ${n} of ${R.length} paid · interest so far ${fmt(fromCents(int))}</p>
+      ${next ? `<p class="row spread" style="margin:8px 0"><span>Next: no. ${next.k}, ${esc(instDate(a, next.k))}<br><span class="muted" style="font-size:13px">interest ${fmt(fromCents(next.interest))} + principal ${fmt(fromCents(next.principal))}</span></span><b>${fmt(fromCents(next.payment))}</b></p><button class="btn primary" data-act="loanpay" data-id="${a.id}">Pay instalment</button>` : '<p><span class="pill p-lime">Fully paid</span></p>'}
+      <details style="margin-top:10px"><summary style="cursor:pointer">Full schedule</summary><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px"><tr><th style="text-align:left">No.</th><th style="text-align:right">Interest</th><th style="text-align:right">Principal</th><th style="text-align:right">Owed after</th></tr>
+      ${R.map(r => `<tr style="border-top:1px solid var(--line);${r.k <= n ? 'color:var(--muted)' : ''}"><td>${r.k}</td><td style="text-align:right">${acct(r.interest)}</td><td style="text-align:right">${acct(r.principal)}</td><td style="text-align:right">${acct(r.balance)}</td></tr>`).join('')}</table></div></details></section>`; }).join('')}</div>`;
+}
+function loanForm(id) {
+  const a = S.rows.Accounts.get(id), o = Object.assign({ loanAmount: -toCents(a.openingBalance) / 100 || '', loanMonths: 60, loanStart: todayMY(), loanMethod: 'flat' }, +a.loanAmount ? a : {});
+  openDlg(`<form id="loanform"><h3 id="dlgtitle">Schedule · ${esc(a.name)}</h3>
+    <label for="ln-m">Kind</label><select id="ln-m" name="loanMethod"><option value="flat">Hire purchase (flat rate)</option><option value="reducing" ${o.loanMethod === 'reducing' ? 'selected' : ''}>Bank loan (reducing balance)</option></select>
+    <label for="ln-a">Amount borrowed (RM)</label><input id="ln-a" class="amount" name="loanAmount" inputmode="decimal" required value="${esc(o.loanAmount)}">
+    <div class="row" style="gap:8px"><span class="grow"><label for="ln-r">Rate % a year</label><input id="ln-r" name="loanRate" inputmode="decimal" required value="${esc(o.loanRate || '')}"></span><span class="grow"><label for="ln-n">Months</label><input id="ln-n" name="loanMonths" inputmode="numeric" required value="${esc(o.loanMonths)}"></span></div>
+    <label for="ln-s">First instalment on</label><input id="ln-s" type="date" name="loanStart" required value="${esc(o.loanStart)}">
+    <input type="hidden" name="id" value="${esc(id)}">${btnRow()}</form>`);
+}
+async function saveLoan(f) {
+  const d = Object.fromEntries(new FormData(f)), amt = num(d.loanAmount), r = num(d.loanRate), n = Math.round(num(d.loanMonths));
+  if (!(amt > 0) || !(r >= 0) || !(n > 0 && n <= 600)) return toast('Check the amount, rate and months');
+  await save('Accounts', Object.assign({}, S.rows.Accounts.get(d.id), { loanAmount: fromCents(toCents(amt)), loanRate: r, loanMonths: n, loanStart: d.loanStart, loanMethod: d.loanMethod }));
+  dlg.close(); toast('Saved'); render();
+}
+function loanPayForm(id) {
+  const a = S.rows.Accounts.get(id), next = loanRows(a)[instalments(a)], A = accounts().filter(x => !isLiabAcc(x)); if (!next) return;
+  openDlg(`<form id="loanpayform"><h3 id="dlgtitle">Instalment ${next.k} · ${esc(a.name)}</h3><p class="mid">${fmt(fromCents(next.payment))}</p>
+    <p class="muted" style="font-size:13px">Interest ${fmt(fromCents(next.interest))} is saved as an expense; principal ${fmt(fromCents(next.principal))} as a transfer that lowers the loan.</p>
+    <label for="lp-d">Date paid</label><input id="lp-d" type="date" name="date" required value="${esc(instDate(a, next.k) < todayMY() ? todayMY() : instDate(a, next.k))}">
+    <label for="lp-a">Paid from</label><select id="lp-a" name="accountId">${opt(A, (A.find(x => x.type === 'bank') || A[0] || {}).id)}</select>
+    <input type="hidden" name="id" value="${esc(id)}">${btnRow('', 'Save payment')}</form>`);
+}
+async function saveLoanPay(f) {
+  const d = Object.fromEntries(new FormData(f)), a = S.rows.Accounts.get(d.id), next = loanRows(a)[instalments(a)]; if (!next) return;
+  const c = await catNamed(a.loanMethod === 'reducing' ? 'Loan interest' : 'Hire purchase interest', 'expense', 'finance');
+  await save('Transactions', { kind: 'transfer', amount: fromCents(next.principal), accountId: d.accountId, toAccountId: a.id, date: d.date, shop: a.name, note: 'Instalment ' + next.k });
+  if (next.interest) await save('Transactions', { kind: 'expense', amount: fromCents(next.interest), accountId: d.accountId, categoryId: c.id, date: d.date, shop: a.name, note: 'Interest, instalment ' + next.k });
+  dlg.close(); toast('Instalment ' + next.k + ' saved'); render();
+}
+
+/* --- purchase orders: order from a supplier; when the goods come it becomes a bill and the stock goes up --- */
+ST.ordered = ['p-lav', 'Ordered']; ST.received = ['p-lime', 'Received']; ST.cancelled = ['p-grey', 'Cancelled'];
+const poLine = l => `<div class="line card" style="background:var(--card2);padding:10px;margin:8px 0;border-radius:16px"><input type="hidden" name="lid" value="${esc(l.id || '')}">
+  <input name="desc" list="itemlist" aria-label="Item" placeholder="Item" required value="${esc(l.description || '')}">
+  <div class="row" style="gap:8px;margin-top:8px"><input name="qty" aria-label="Quantity" inputmode="decimal" style="flex:0 0 22%" value="${l.qty != null ? l.qty : 1}"><input name="price" aria-label="Cost each (RM)" inputmode="decimal" placeholder="Cost each" style="flex:1;min-width:0" value="${l.unitPrice != null ? toCents(l.unitPrice) / 100 : ''}"><button type="button" class="iconbtn" aria-label="Remove line" data-act="pormline">✕</button></div></div>`;
+function viewOrders() {
+  const P = alive('PurchaseOrders').sort((a, b) => String(b.issueDate).localeCompare(a.issueDate));
+  return `<div class="card"><div class="row spread"><h2>Purchase orders</h2><button class="btn primary" data-act="po">+ New order</button></div>
+    <p class="muted" style="font-size:13px">Send an order to a supplier. When the goods arrive, tap Received: it becomes a bill and counted stock goes up.</p>
+    ${P.length ? `<ul class="list">${P.map(p => `<li><button class="item" data-act="poview" data-id="${p.id}"><span class="grow"><b>${esc(supplier(p.supplierId).name)}</b> · ${esc(p.number || 'PO')}<br><span class="muted" style="font-size:13px">${esc(p.issueDate)}${p.dueDate ? ' · expected ' + esc(p.dueDate) : ''}</span></span><span style="text-align:right"><b>${money(p.total)}</b><br>${pill(p.docStatus || 'ordered')}</span></button></li>`).join('')}</ul>` : '<p class="empty">No orders yet.</p>'}</div>`;
+}
+function poForm(id) {
+  const P = alive('Suppliers').sort((a, b) => a.name.localeCompare(b.name)); if (!P.length) { toast('Add a supplier first'); return partyForm('Suppliers'); }
+  const p = id ? S.rows.PurchaseOrders.get(id) : { supplierId: P[0].id, issueDate: todayMY(), dueDate: '' }, L = id ? linesOf(id) : [{}];
+  openDlg(`<form id="poform"><h3 id="dlgtitle">${id ? 'Edit order ' + esc(p.number || '') : 'New purchase order'}</h3>
+    <label for="po-s">Supplier</label><select id="po-s" name="supplierId" required>${opt(P, p.supplierId)}</select>
+    <div class="row" style="gap:8px"><span class="grow"><label for="po-d">Date</label><input id="po-d" type="date" name="issueDate" required value="${esc(p.issueDate)}"></span><span class="grow"><label for="po-e">Expected</label><input id="po-e" type="date" name="dueDate" value="${esc(p.dueDate || '')}"></span></div>
+    <datalist id="itemlist">${alive('Items').map(x => `<option value="${esc(x.name)}">`).join('')}</datalist>
+    <label>Lines</label><div id="polines">${L.map(poLine).join('')}</div><button type="button" class="btn" data-act="poaddline" style="margin-top:8px">+ Add line</button>
+    <label for="po-n">Note to supplier</label><input id="po-n" name="note" value="${esc(p.note || '')}">
+    <input type="hidden" name="id" value="${esc(id || '')}">${btnRow()}</form>`);
+}
+async function savePo(f) {
+  const d = Object.fromEntries(new FormData(f)), byName = n => (alive('Items').find(x => x.name.toLowerCase() === n.toLowerCase()) || {}).id || '';
+  const rows = [...f.querySelectorAll('.line')].map(r => ({ id: r.querySelector('[name=lid]').value, description: r.querySelector('[name=desc]').value.trim(), qty: num(r.querySelector('[name=qty]').value), unitPrice: fromCents(toCents(num(r.querySelector('[name=price]').value))) })).filter(l => l.description);
+  if (!rows.length) return toast('Add at least one line'); if (rows.some(l => !(l.qty > 0) || !(l.unitPrice >= 0))) return toast('Check the quantities and costs');
+  const total = rows.reduce((a, l) => a + toCents(lineAmount(l.qty, l.unitPrice)), 0);
+  const r = await save('PurchaseOrders', Object.assign({ docStatus: 'ordered' }, S.rows.PurchaseOrders.get(d.id) || {}, { supplierId: d.supplierId, issueDate: d.issueDate, dueDate: d.dueDate, note: d.note.trim(), total: fromCents(total) }), true);
+  const keep = new Set();
+  for (const l of rows) { const old = l.id ? S.rows.InvoiceLines.get(l.id) : {}; keep.add((await save('InvoiceLines', Object.assign({}, old, { invoiceId: r.id, itemId: byName(l.description) || old.itemId || '', description: l.description, qty: l.qty, unitPrice: l.unitPrice, amount: lineAmount(l.qty, l.unitPrice), taxRate: 0 }), true)).id); }
+  for (const l of linesOf(r.id)) if (!keep.has(l.id)) await save('InvoiceLines', Object.assign({}, l, { deletedAt: new Date().toISOString() }), true);
+  render(); dlg.close(); toast('Saved'); poView(r.id);
+}
+function poView(id) {
+  const p = S.rows.PurchaseOrders.get(id); if (!p) return; const L = linesOf(id), open = (p.docStatus || 'ordered') === 'ordered';
+  openDlg(`<div class="row spread"><h3 id="dlgtitle" style="margin:0">Order ${esc(p.number || '')} · ${esc(supplier(p.supplierId).name)}</h3>${pill(p.docStatus || 'ordered')}</div>
+    <p class="muted" style="margin:6px 0 12px">${esc(p.issueDate)}${p.dueDate ? ' · expected ' + esc(p.dueDate) : ''}${p.note ? ' · ' + esc(p.note) : ''}</p>
+    <ul class="list">${L.map(l => `<li><span class="grow">${esc(l.description)}<br><span class="muted" style="font-size:13px">${esc(l.qty)} × ${fmt(l.unitPrice)}</span></span><b>${fmt(l.amount)}</b></li>`).join('')}</ul>
+    <p class="row spread" style="font-size:18px"><b>Total</b><b>${fmt(p.total)}</b></p>
+    <div class="row" style="flex-wrap:wrap;gap:8px;margin-top:14px">${open ? `<button class="btn primary" data-act="porecv" data-id="${id}">Received</button><button class="btn" data-act="poedit" data-id="${id}">Edit</button>` : ''}
+      ${p.billId ? `<button class="btn" data-act="bill" data-id="${p.billId}">Open bill</button>` : ''}<button class="btn" data-act="poprint" data-id="${id}">Print / PDF</button>
+      ${open ? `<button class="btn danger" data-act="pocancel" data-id="${id}">Cancel order</button>` : ''}<span class="grow"></span><button class="btn" data-act="close">Close</button></div>`);
+}
+function poRecvForm(id) {
+  const p = S.rows.PurchaseOrders.get(id), stock = linesOf(id).filter(l => (S.rows.Items.get(l.itemId) || {}).trackStock === 'true');
+  openDlg(`<form id="porecvform"><h3 id="dlgtitle">Goods received · ${esc(p.number || '')}</h3><p class="muted" style="font-size:13px">Makes a bill of ${fmt(p.total)} to ${esc(supplier(p.supplierId).name)}${stock.length ? ` and adds ${stock.length} counted item${stock.length === 1 ? '' : 's'} to stock` : ''}. Edit the bill after if the supplier's figures differ.</p>
+    <label for="pr-d">Date received</label><input id="pr-d" type="date" name="date" required value="${todayMY()}">
+    <label for="pr-c">Bill category</label><select id="pr-c" name="categoryId" required>${opt(expCats(), (expCats().find(c => /stock|material|purchase/i.test(c.name)) || {}).id, 'Choose…')}</select>
+    <input type="hidden" name="id" value="${esc(id)}">${btnRow('', 'Make bill')}</form>`);
+}
+async function savePoRecv(f) {
+  const d = Object.fromEntries(new FormData(f)), p = S.rows.PurchaseOrders.get(d.id), sp = supplier(p.supplierId);
+  const b = await save('Bills', { supplierId: p.supplierId, total: p.total, billDate: d.date, dueDate: addDays(d.date, +sp.terms || 30), categoryId: d.categoryId, number: '', note: 'Purchase order ' + (p.number || ''), docStatus: 'open' });
+  for (const l of linesOf(p.id)) if ((S.rows.Items.get(l.itemId) || {}).trackStock === 'true') await save('StockMoves', { date: d.date, itemId: l.itemId, qty: l.qty, unitCost: l.unitPrice, note: 'Purchase order ' + (p.number || ''), billId: b.id });
+  await save('PurchaseOrders', Object.assign({}, p, { docStatus: 'received', billId: b.id }));
+  dlg.close(); toast(b.status === 'pending' ? 'Bill made · waiting for OK' : 'Bill made'); billView(b.id);
+}
+function printPo(id) {
+  const p = S.rows.PurchaseOrders.get(id), sp = supplier(p.supplierId), s = S.settings, w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print');
+  const C = 'border:1px solid #999;padding:6px 8px';
+  w.document.write(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>PO ${esc(p.number || '')}</title><style>body{font:13px system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#111}table{width:100%;border-collapse:collapse}</style>
+    <table><tr><td style="vertical-align:top">${s.logoThumb ? `<img src="${attr(s.logoThumb)}" alt="" style="max-height:56px"><br>` : ''}<b style="font-size:17px">${esc(s.businessName || '')}</b><br>${s.ssmNo ? 'Reg. no: ' + esc(s.ssmNo) + '<br>' : ''}${esc(s.address || '').replace(/\n/g, '<br>')}${s.phone ? '<br>' + esc(s.phone) : ''}</td>
+    <td style="vertical-align:top;text-align:right"><b style="font-size:24px">PURCHASE ORDER</b><br>${esc(p.number || '')}<br>Date ${esc(p.issueDate)}${p.dueDate ? '<br>Deliver by ' + esc(p.dueDate) : ''}</td></tr></table>
+    <p style="margin-top:18px"><b>To</b><br>${esc(sp.name)}<br>${esc(sp.address || '').replace(/\n/g, '<br>')}</p>
+    <table style="margin-top:12px"><tr><th style="${C};text-align:left">Item</th><th style="${C}">Qty</th><th style="${C};text-align:right">Cost each</th><th style="${C};text-align:right">Amount</th></tr>
+    ${linesOf(id).map(l => `<tr><td style="${C}">${esc(l.description)}</td><td style="${C};text-align:center">${esc(l.qty)}</td><td style="${C};text-align:right">${fmt(l.unitPrice).replace('RM ', '')}</td><td style="${C};text-align:right">${fmt(l.amount).replace('RM ', '')}</td></tr>`).join('')}
+    <tr><td colspan="3" style="${C};text-align:right"><b>Total (RM)</b></td><td style="${C};text-align:right"><b>${fmt(p.total).replace('RM ', '')}</b></td></tr></table>
+    ${p.note ? `<p>${esc(p.note)}</p>` : ''}<p style="color:#777;font-size:11px;margin-top:28px">Please quote this order number on your invoice and delivery order.</p><script>onload=()=>print()<\/script>`);
+  w.document.close();
+}
+
+/* --- business zakat, working-capital method --- */
+function repZakat() {
+  const D = repData(), d = todayMY(), o = position(D, d, S.repFw || S.settings.framework || 'mpers'), stock = Object.values(stockLevels(stockData())).reduce((a, r) => a + r.value, 0);
+  // shortcut: loans are left out (most are long term); deduct the part due within 12 months by hand if your state's zakat office allows it
+  const base = o.cash + o.ar + stock - o.ap - o.sst - o.cards, rate = +(S.zakatRate || 2.5), nisab = toCents(S.settings.zakatNisab), due = base > 0 && base >= nisab ? Math.round(base * rate / 100) : 0;
+  const row = (l, v) => `<p class="row spread" style="margin:4px 0"><span>${l}</span><span>${acct(v)}</span></p>`;
+  return `<div class="bento"><section class="card span2"><h2>Business zakat · ${esc(d)}</h2>
+    ${row('Cash and bank', o.cash)}${row('Owed by customers (less doubtful)', o.ar)}${row('Stock (counted items)', stock)}${row('Less: owed to suppliers', -o.ap)}${row('Less: SST to pay', -o.sst)}${row('Less: credit cards', -o.cards)}
+    <p class="row spread" style="margin:8px 0;font-size:18px;border-top:1px solid var(--line);padding-top:8px"><b>Zakat base</b><b>${acct(base)}</b></p>
+    <div class="chips noprint" role="group" aria-label="Year used" style="margin:8px 0">${[['2.5', 'Hijri year 2.5%'], ['2.577', 'Calendar year 2.577%']].map(([v, l]) => `<button class="btn ${String(rate) === v ? 'primary' : ''}" aria-pressed="${String(rate) === v}" data-act="zrate" data-id="${v}">${l}</button>`).join('')}</div>
+    <p class="row spread" style="font-size:20px"><b>Zakat</b><b>${fmt(fromCents(due))}</b></p>
+    ${base > 0 && base < nisab ? `<p class="muted">Below the nisab of ${fmt(fromCents(nisab))}: no zakat due.</p>` : ''}
+    <form id="nisabform" class="row noprint" style="gap:8px;align-items:flex-end;flex-wrap:wrap"><span class="grow"><label for="z-n">Nisab (RM, from your state zakat office)</label><input id="z-n" name="zakatNisab" inputmode="decimal" value="${esc(S.settings.zakatNisab || '')}" placeholder="e.g. 25000"></span><button class="btn">Save</button></form>
+    ${due ? `<button class="btn primary noprint" style="margin-top:12px" data-act="zpay" data-id="${due}">Record zakat paid</button>` : ''}
+    <p class="muted" style="font-size:12px">Working-capital method: current assets less current liabilities, on the business's zakat date. Loans, fixed assets and owner money are left out. Check with your state's zakat office (e.g. LZS, PPZ-MAIWP) before paying; business zakat paid can be deducted from business income, up to 2.5% of total income.</p></section></div>`;
+}
 
 /* ================= bills, recurring, suppliers, budget ================= */
 const bills = () => alive('Bills');
@@ -1846,9 +2222,9 @@ ST.open = ['p-amber', 'To pay'];
 const expCats = () => alive('Categories').filter(c => c.kind === 'expense').sort((a, b) => a.name.localeCompare(b.name));
 
 function viewExpensesTabs() {
-  const tab = S.expTab || 'expenses', tabs = [['expenses', 'Expenses'], ['bills', 'Bills'], ['recurring', 'Recurring'], ['suppliers', 'Suppliers'], ['budget', 'Budget'], ['payroll', 'Payroll'], ['petty', 'Petty cash']];
+  const tab = S.expTab || 'expenses', tabs = [['expenses', 'Expenses'], ['bills', 'Bills'], ['recurring', 'Recurring'], ['suppliers', 'Suppliers'], ['budget', 'Budget'], ['payroll', 'Payroll'], ['petty', 'Petty cash'], ['orders', 'Orders'], ['loans', 'Loans'], ['renewals', 'Renewals']];
   return `<div class="chips" role="tablist" style="margin-bottom:12px">${tabs.map(([k, l]) => `<button class="btn ${tab === k ? 'primary' : ''}" role="tab" aria-selected="${tab === k}" data-act="etab" data-id="${k}">${l}</button>`).join('')}</div>`
-    + ({ expenses: viewExpenses, bills: viewBills, recurring: viewRecurring, suppliers: viewSuppliers, budget: viewBudget, payroll: viewPayroll, petty: viewPetty })[tab]();
+    + ({ expenses: viewExpenses, bills: viewBills, recurring: viewRecurring, suppliers: viewSuppliers, budget: viewBudget, payroll: viewPayroll, petty: viewPetty, orders: viewOrders, loans: viewLoans, renewals: viewRenewals })[tab]();
 }
 const monthNav = m => `<div class="row spread" style="margin-bottom:10px"><button class="iconbtn" aria-label="Previous month" data-month="-1">‹</button><b>${new Date(m + '-01T00:00:00').toLocaleDateString('en-MY', { month: 'long', year: 'numeric' })}</b><button class="iconbtn" aria-label="Next month" data-month="1">›</button></div>`;
 const billRow = b => { const s = bst(b); return `<li><button class="item" data-act="bill" data-id="${b.id}">${av(b.createdBy)}<span class="grow"><b>${esc(supplier(b.supplierId).name)}</b>${b.number ? ' · ' + esc(b.number) : ''}<br><span class="muted" style="font-size:13px">Bill ${esc(b.billDate)} · due ${esc(b.dueDate || '—')} · ${esc((cat(b.categoryId) || {}).name || 'No category')}</span></span>
@@ -2090,8 +2466,8 @@ function alertsData() {
   const late = invoices().map(i => ({ i, s: inv(i) })).filter(x => x.s.shown === 'overdue');
   const due = bills().map(b => ({ b, s: bst(b) })).filter(x => ['open', 'partPaid', 'overdue'].includes(x.s.shown) && x.b.dueDate && x.b.dueDate <= addDays(today, 3));
   const budget = [{ id: '', name: 'Whole business' }].concat(expCats()).map(c => ({ c, b: budgetOf(c.id, m), s: spentOf(c.id, m) })).filter(x => x.b > 0 && x.s / x.b >= 0.85);
-  const low = lowStock();
-  return { approve, mine, rejected, late, due, budget, low, count: approve.length + late.length + due.length + budget.length + rejected.length + low.length };
+  const low = lowStock(), renew = alive('Renewals').filter(renewDue).sort((a, b) => String(a.dueDate).localeCompare(b.dueDate));
+  return { approve, mine, rejected, late, due, budget, low, renew, count: approve.length + late.length + due.length + budget.length + rejected.length + low.length + renew.length };
 }
 function viewAlerts() {
   const A = alertsData(), sec = (t, list, row) => list.length ? `<section class="card span2"><h2>${t}</h2><ul class="list">${list.map(row).join('')}</ul></section>` : '';
@@ -2103,6 +2479,7 @@ function viewAlerts() {
     + sec('Overdue invoices', A.late, x => `<li><span class="grow"><b>${esc(docNo(x.i))}</b> · ${esc(customer(x.i.customerId).name)}<br><span class="muted" style="font-size:13px">due ${esc(x.i.dueDate)}${+x.i.reminderCount ? ' · reminded ' + x.i.reminderCount + '×, last ' + esc(String(x.i.lastReminderAt).slice(0, 10)) : ''}</span></span><b>${money(x.s.balance)}</b><button class="btn primary" data-act="remind" data-id="${x.i.id}">Remind</button></li>`)
     + sec('Bills due in 3 days or overdue', A.due, x => `<li><button class="item" data-act="bill" data-id="${x.b.id}"><span class="grow"><b>${esc(supplier(x.b.supplierId).name)}</b><br><span class="muted" style="font-size:13px">due ${esc(x.b.dueDate)}</span></span><b>${money(x.s.balance)}</b>${pill(x.s.shown)}</button></li>`)
     + sec('Budget this month', A.budget, x => `<li><button class="item" data-act="gobudget"><span class="grow"><b>${esc(x.c.name)}</b><br><span class="muted" style="font-size:13px">${fmt(x.s)} of ${fmt(x.b)}</span></span><span class="pill p-${budgetTone(x.s / x.b * 100)}">${Math.round(x.s / x.b * 100)}%</span></button></li>`)
+    + sec('Renewals due', A.renew, r => `<li><button class="item" data-act="renew" data-id="${r.id}"><span class="grow"><b>${esc(r.name)}</b><br><span class="muted" style="font-size:13px">${r.dueDate < todayMY() ? 'expired' : 'due'} ${esc(r.dueDate)}</span></span></button><button class="btn" data-act="renewed" data-id="${r.id}">Renewed</button></li>`)
     + sec('Stock running low', A.low, x => `<li><button class="item" data-act="stockmove" data-id="in:${x.id}"><span class="grow"><b>${esc(x.name)}</b><br><span class="muted" style="font-size:13px">warn at ${esc(x.reorderLevel)}</span></span><span class="pill p-coral">${stockLevels(stockData())[x.id].qty} left</span></button></li>`);
   return `<div class="bento">${body || '<section class="card span2 empty"><h3>All clear</h3><p>Nothing needs you right now.</p></section>'}</div>`;
 }
@@ -2128,7 +2505,7 @@ function viewLog() {
 const repData = () => ({ cats: Object.fromEntries(all('Categories').map(c => [c.id, c])), eclRates: S.settings.eclRates, accounts: all('Accounts'), txs: all('Transactions'), bills: all('Bills'),
   invoices: all('Invoices').map(i => Object.assign({}, i, { total: inv(i).total })), assets: all('FixedAssets'), leases: all('Leases'), members: S.members });
 const acct = c => { const s = fmt(fromCents(Math.abs(c))).replace('RM ', ''); return c < 0 ? '(' + s + ')' : c ? s : '–'; };
-const RTABS = [['statements', 'Statements'], ['monthly', 'Monthly P&L'], ['budget', 'Budget vs actual'], ['aging', 'Who owes'], ['sales', 'Sales'], ['projects', 'Projects'], ['assets', 'Fixed assets'], ['leases', 'Leases'], ['tax', 'Tax'], ['sst', 'SST'], ['forecast', 'Cash forecast']];
+const RTABS = [['statements', 'Statements'], ['monthly', 'Monthly P&L'], ['budget', 'Budget vs actual'], ['aging', 'Who owes'], ['sales', 'Sales'], ['projects', 'Projects'], ['assets', 'Fixed assets'], ['leases', 'Leases'], ['tax', 'Tax'], ['sst', 'SST'], ['zakat', 'Zakat'], ['forecast', 'Cash forecast']];
 function repPeriod() { const k = S.repKind || 'year', p = periodOf(k, S.repRef || todayMY(), S.settings.fyEnd); return { k, p, q: prevPeriod(p, k, S.settings.fyEnd) }; }
 // a statement: rows of [label, current, previous, style]; style b = bold total, h = heading, i = indented
 function stmt(key, title, head, rows) {
@@ -2145,7 +2522,7 @@ function viewReports() {
   const per = ['statements', 'monthly', 'budget', 'sales', 'projects', 'tax'].includes(tab) ? `<div class="row noprint" style="flex-wrap:wrap;gap:8px;margin-bottom:12px"><div class="chips" role="group" aria-label="Period length">${[['month', 'Month'], ['quarter', 'Quarter'], ['year', 'Year']].map(([x, l]) => `<button class="btn ${k === x ? 'primary' : ''}" aria-pressed="${k === x}" data-act="rkind" data-id="${x}">${l}</button>`).join('')}</div>
     <span class="row" style="gap:6px"><button class="iconbtn" aria-label="Previous period" data-act="rstep" data-id="-1">‹</button><b>${esc(p.label)}</b><button class="iconbtn" aria-label="Next period" data-act="rstep" data-id="1">›</button></span>
     ${tab === 'statements' ? `<div class="chips" role="group" aria-label="Reporting standard">${['mpers', 'mfrs'].map(x => `<button class="btn ${fw === x ? 'primary' : ''}" aria-pressed="${fw === x}" data-act="rfw" data-id="${x}">${x.toUpperCase()}</button>`).join('')}</div><button class="btn" data-act="print">Save as PDF</button>` : ''}</div>` : '';
-  return tabs + per + ({ statements: repStatements, monthly: repMonthly, budget: repBudget, aging: repAging, sales: repSales, projects: repProjects, assets: repAssets, leases: repLeases, tax: repTax, sst: repSst, forecast: repForecast })[tab](fw);
+  return tabs + per + ({ statements: repStatements, monthly: repMonthly, budget: repBudget, aging: repAging, sales: repSales, projects: repProjects, assets: repAssets, leases: repLeases, tax: repTax, sst: repSst, zakat: repZakat, forecast: repForecast })[tab](fw);
 }
 function repStatements(fw) {
   const D = repData(), { p, q } = repPeriod(), H = [p.label, q.label], mf = fw === 'mfrs';
@@ -2270,7 +2647,15 @@ function repSales() {
   I.forEach(i => { const n = customer(i.customerId).name, g = sgn(i); byC[n] = (byC[n] || 0) + g * toCents(inv(i).total); linesOf(i.id).forEach(l => { const k = (S.rows.Items.get(l.itemId) || {}).name || l.description || 'Other'; byI[k] = byI[k] || [0, 0]; byI[k][0] += g * (Number(l.qty) || 0); byI[k][1] += g * Math.round(toCents(l.amount) * fxOf(i)); }); });
   const top = (o, f) => Object.entries(o).map(([k, v]) => ({ label: k, v: f(v) })).sort((a, b) => b.v - a.v).slice(0, 8), tc = top(byC, v => v), ti = top(byI, v => v[1]).map(x => Object.assign(x, { c: 's2' }));
   return `<div class="bento">${tc.length ? `<section class="card"><h2>Top customers · ${esc(p.label)}</h2>${hbars(tc)}</section><section class="card"><h2>Top items · ${esc(p.label)}</h2>${hbars(ti)}</section>` : ''}${simpleTable('salesc', 'Sales by customer · ' + p.label, ['Customer', 'Invoiced'], Object.entries(byC).sort((a, b) => b[1] - a[1]))}
-    ${simpleTable('salesi', 'Sales by item · ' + p.label + ' (before invoice discounts)', ['Item', 'Qty', 'Amount'], Object.entries(byI).sort((a, b) => b[1][1] - a[1][1]).map(([k, v]) => [k, String(v[0]), v[1]]))}</div>`;
+    ${simpleTable('salesi', 'Sales by item · ' + p.label + ' (before invoice discounts)', ['Item', 'Qty', 'Amount'], Object.entries(byI).sort((a, b) => b[1][1] - a[1][1]).map(([k, v]) => [k, String(v[0]), v[1]]))}
+    ${simpleTable('profiti', 'Profit by product · ' + p.label, ['Item', 'Qty', 'Sales', 'Cost', 'Profit', 'Margin'], itemProfit(I))}</div>`;
+}
+// sales less cost per item: counted items at their average cost, others at their "cost each"; items with neither are left out
+function itemProfit(I) {
+  const avg = stockLevels(stockData()), o = {};
+  I.forEach(i => { const g = sgn(i); linesOf(i.id).forEach(l => { const x = S.rows.Items.get(l.itemId); if (!x) return; const unit = (avg[x.id] && avg[x.id].avg) || toCents(x.costPrice); if (!unit) return;
+    const r = o[x.id] = o[x.id] || [x.name, 0, 0, 0]; r[1] += g * (Number(l.qty) || 0); r[2] += g * Math.round(toCents(l.amount) * fxOf(i)); r[3] += Math.round(g * (Number(l.qty) || 0) * unit); }); });
+  return Object.values(o).sort((a, b) => (b[2] - b[3]) - (a[2] - a[3])).map(([n, q, s, c]) => [n, String(Math.round(q * 1000) / 1000), s, c, s - c, s ? Math.round((s - c) / s * 100) + '%' : '–']);
 }
 function repProjects() {
   const { p } = repPeriod(), R = projectTotals(repData(), p.from, p.to);
@@ -2636,6 +3021,9 @@ document.addEventListener('change', async e => {
 document.addEventListener('input', e => {
   if (e.target.id === 'remmsg') { $('#remgo').href = 'https://wa.me/' + e.target.dataset.phone + '?text=' + encodeURIComponent(e.target.value); return; }
   if (e.target.closest('#billform') && ['supplierId', 'billDate'].includes(e.target.name)) { const p = S.rows.Suppliers.get($('#b-sup').value); if (p) $('#b-due').value = addDays($('#b-date').value, +p.terms || 0); }
+  if (e.target.closest('#pcalc')) { const v = id => num($('#' + id).value), r = priceFor({ cost: v('pc-c'), feePct: v('pc-f'), fixed: v('pc-x'), marginPct: v('pc-m') }), o = $('#pc-out');
+    o.dataset.price = r ? r.price / 100 : ''; o.innerHTML = r ? `Sell at <b>${fmt(fromCents(r.price))}</b> · fees ${fmt(fromCents(r.fees))} · profit ${fmt(fromCents(r.profit))}` : 'Fees and margin add up to 100% or more'; return; }
+  if (e.target.closest('#leaveform') && ['fromDate', 'toDate'].includes(e.target.name)) { const f = e.target.form; if (f.toDate.value < f.fromDate.value) f.toDate.value = f.fromDate.value; f.days.value = weekdays(f.fromDate.value, f.toDate.value) || 1; return; }
   if (!e.target.closest('#docform')) return;
   if (e.target.name === 'desc') { const it = alive('Items').find(x => x.name === e.target.value), p = e.target.closest('.line').querySelector('[name=price]'); if (it && !p.value) p.value = toCents(it.unitPrice) / 100; const t = e.target.closest('.line').querySelector('select[name=taxRate]'); if (it && t && it.taxRate !== '' && it.taxRate != null) { t.value = String(+it.taxRate); } docTotal(); }
   if (e.target.name === 'customerId' || e.target.name === 'issueDate') { const c = S.rows.Customers.get($('#d-cust').value), due = $('#docform [name=dueDate]'); if (c && due) due.value = addDays($('#d-iss').value, +c.terms || +(S.settings.defaultTerms || 14)); }
@@ -2655,6 +3043,15 @@ document.addEventListener('submit', async e => {
   if (which === 'slipform') return saveSlip(f);
   if (which === 'salform') return saveSal(f);
   if (which === 'claimform') return saveClaim(f);
+  if (which === 'sclaimform') return saveStaffClaim(f);
+  if (which === 'leaveform') return saveLeave(f);
+  if (which === 'loanform') return saveLoan(f);
+  if (which === 'loanpayform') return saveLoanPay(f);
+  if (which === 'poform') return savePo(f);
+  if (which === 'porecvform') return savePoRecv(f);
+  if (which === 'nisabform') { if (d.zakatNisab && !(num(d.zakatNisab) >= 0)) return toast('Type the nisab in RM'); return saveProfile(f); }
+  if (which === 'renewform') { const n = Math.round(num(d.remindDays)); if (!(n >= 0 && n <= 365)) return toast('Remind 0 to 365 days before');
+    await save('Renewals', Object.assign({}, S.rows.Renewals.get(d.id) || {}, { name: d.name.trim(), dueDate: d.dueDate, repeat: d.repeat, remindDays: n, note: d.note.trim() })); dlg.close(); toast('Saved'); return render(); }
   if (which === 'refundform') return saveRefund(f);
   if (which === 'billform') return saveBill(f);
   if (which === 'bpayform') return saveBillPay(f);
@@ -2671,7 +3068,7 @@ document.addEventListener('submit', async e => {
     await save('Transactions', Object.assign({}, d.id ? S.rows.Transactions.get(d.id) : {}, { kind: d.kind, amount: fromCents(toCents(amt)), date: d.date, accountId: d.accountId, partyId: d.partyId, shop: member(d.partyId).name + (d.kind === 'ownerDraw' ? ' · drawings' : ' · capital in'), note: d.note.trim() })); }
   if (which === 'recform') { const amt = num(d.amount); if (!(amt > 0)) return toast('Enter an amount above 0'); if (d.endDate && d.endDate < d.nextDate) return toast('End date is before the next date');
     await save('Recurring', Object.assign({}, d.id ? S.rows.Recurring.get(d.id) : {}, { name: d.name.trim(), kind: d.kind, amount: fromCents(toCents(amt)), frequency: d.frequency, nextDate: d.nextDate, endDate: d.endDate, anchorDay: +d.nextDate.slice(8), categoryId: d.categoryId, accountId: d.accountId })); }
-  if (which === 'partyform') { if (d.terms !== '' && !(+d.terms >= 0)) return toast('Terms must be 0 or more days'); await save(d.table, Object.assign({}, d.id ? S.rows[d.table].get(d.id) : {}, { name: d.name.trim(), phone: d.phone.replace(/[^\d+]/g, ''), email: d.email.trim(), address: d.address.trim(), terms: +d.terms || 0, tin: d.tin.trim(), regNo: d.regNo.trim() })); }
+  if (which === 'partyform') { if (d.terms !== '' && !(+d.terms >= 0)) return toast('Terms must be 0 or more days'); await save(d.table, Object.assign({}, d.id ? S.rows[d.table].get(d.id) : {}, { name: d.name.trim(), phone: d.phone.replace(/[^\d+]/g, ''), email: d.email.trim(), address: d.address.trim(), terms: +d.terms || 0, tin: d.tin.trim(), regNo: d.regNo.trim() }, d.creditLimit != null ? { creditLimit: num(d.creditLimit) > 0 ? fromCents(toCents(num(d.creditLimit))) : '' } : {})); }
   if (which === 'itemform') { const p = num(d.unitPrice); if (!(p >= 0)) return toast('Price must be a number'); await save('Items', Object.assign({}, d.id ? S.rows.Items.get(d.id) : {}, 'taxRate' in d ? { taxRate: d.taxRate === '' ? '' : num(d.taxRate) } : {}, { name: d.name.trim(), unitPrice: fromCents(toCents(p)), kind: d.kind, active: d.active ? 'true' : 'false', trackStock: d.trackStock ? 'true' : 'false', openingQty: d.openingQty === '' ? '' : num(d.openingQty), costPrice: d.costPrice === '' ? '' : fromCents(toCents(num(d.costPrice))), reorderLevel: d.reorderLevel === '' ? '' : num(d.reorderLevel) })); }
   if (which === 'accform') { const ob = Number(String(d.openingBalance).replace(',', '.')); if (!isFinite(ob)) return toast('Opening balance must be a number'); await save('Accounts', Object.assign({}, d.id ? S.rows.Accounts.get(d.id) : {}, { name: d.name.trim(), type: d.type, openingBalance: fromCents(toCents(ob)), order: +d.order || 0 })); }
   if (which === 'countform') { const n = String(d.counted).trim(), v = Number(n.replace(/,/g, '')), counted = toCents(v), diff = counted - +d.book;
