@@ -5,7 +5,7 @@ const root = path.join(__dirname, '..');
 // 1. index.html core block
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];
-const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt,guessCat,ruleCat,parsePayoutCsv,leaveEntitlement,nextYear,cp8dLine,retireDate,loanRows,priceFor,projectTotals,stockLevels,workValue,payCalc,pcbMtd})', { out: A });
+const A = {}; vm.runInNewContext(core + ';Object.assign(out,{toCents,fmt,balance,monthTotals,byCategory,addMonths,docState,lineAmount,isOverdue,billState,splitYear,budgetTone,daysLeft,periodOf,prevPeriod,depTo,leaseRows,leaseAt,profitLoss,position,cashFlow,partnerSplit,provisionAt,caFor,taxIndividual,taxSme,forecast,parseBankCsv,matchBank,niceMax,kfmt,owedAt,guessCat,ruleCat,parsePayoutCsv,leaveEntitlement,nextYear,stmtClosing,reconcile,cp8dLine,retireDate,loanRows,priceFor,projectTotals,stockLevels,workValue,payCalc,pcbMtd})', { out: A });
 assert.strictEqual(A.toCents(0.1) + A.toCents(0.2), 30, 'cents avoid float error');
 assert.strictEqual(A.fmt(18420), 'RM 18,420.00');
 assert.strictEqual(A.fmt(-5.5), '-RM 5.50');
@@ -145,6 +145,14 @@ assert.deepStrictEqual(J(A.leaveEntitlement('2019-01-01', 2026)), { annual: 16, 
   assert.deepStrictEqual([tl[0].payment, tl[0].interest, sum(tl, 'principal'), tl[11].balance], [860664, 50000, 10000000, 0], 'term loan: equal payments, interest on balance'); }
 assert.deepStrictEqual(J(A.priceFor({ cost: 20, feePct: 15, fixed: 1, marginPct: 20 })), { price: 3231, fees: 585, profit: 646 }, 'price after fees and margin');
 assert.strictEqual(A.priceFor({ cost: 20, feePct: 60, marginPct: 40 }), null, 'impossible margin');
+{ // bank reconciliation: running balance, cleared entries not matched again, the difference explained
+  const asc = [{ date: '2026-11-01', amt: -5000, bal: 95000 }, { date: '2026-11-03', amt: 20000, bal: 115000 }];
+  assert.strictEqual(A.stmtClosing(asc), 115000, 'closing balance, oldest first'); assert.strictEqual(A.stmtClosing(asc.slice().reverse()), 115000, 'closing balance, newest first'); assert.strictEqual(A.stmtClosing([{ date: '2026-11-01', amt: 1 }]), null, 'no balance column');
+  const acc = { id: 'b', openingBalance: 1000 }, T = [{ id: 'x1', kind: 'expense', amount: 50, accountId: 'b', date: '2026-11-02' }, { id: 'x2', kind: 'expense', amount: 30, accountId: 'b', date: '2026-11-02' },
+    { id: 'x3', kind: 'expense', amount: 50, accountId: 'b', date: '2026-10-31', clearedAt: '2026-10-31' }];
+  const R = A.reconcile(asc, T, acc, 115000, 100000 - 5000 - 3000 - 5000);
+  assert.deepStrictEqual([R.lines[0].match, R.lines[1].match, R.extra.map(t => t.id).join(), R.notInApp, R.notOnStmt, R.diff], ['x1', '', 'x2', 20000, -3000, 28000], 'reconcile ' + JSON.stringify(R));
+}
 // LHDN's own Txt data Example 1, less the fields the app does not track (BIK, accommodation, ESOS, exempt, TP1, CP38, medical)
 assert.strictEqual(A.cp8dLine({ name: 'Ali bin Ahmad', taxNo: 'IG03770324020', icNo: '730510-12-5580', taxCategory: 3, empStatus: 2, children: 1 }, { gross: 5000070, epf: 360090, zakat: 170020, pcb: 255525, socso: 11090, eis: 4000 }, '2025-12-15'),
   'Ali bin Ahmad|03770324020|730510125580|3|2|15-12-2025|2|1|2000|50000|||||||3600|1700.20|2555.25|||150', 'CP8D line per the LHDN layout');
@@ -186,7 +194,8 @@ const FC = A.forecast({ start: 100000, invoices: [{ date: '2026-12-20', bal: 500
 assert.deepStrictEqual([FC.low.bal, FC.low.date, FC.at(45), FC.events.length], [-49000, '2026-12-15', 100000 + 50000 + 1000 - 120000 - 60000, 5], 'forecast finds the low point');
 // bank statement import
 const BL = A.parseBankCsv('Account,123\nDate,Description,Debit,Credit,Balance\n03/12/2026,"SHOP, A",380.10,,1000\n04/12/2026,DuitNow from Ali,,"1,200.00",2200\n05-Dec-26,FEE,1.00,,2199');
-assert.deepStrictEqual(J(BL), [{ date: '2026-12-03', desc: 'SHOP, A', amt: -38010 }, { date: '2026-12-04', desc: 'DuitNow from Ali', amt: 120000 }, { date: '2026-12-05', desc: 'FEE', amt: -100 }]);
+assert.deepStrictEqual(J(BL), [{ date: '2026-12-03', desc: 'SHOP, A', amt: -38010, bal: 100000 }, { date: '2026-12-04', desc: 'DuitNow from Ali', amt: 120000, bal: 220000 }, { date: '2026-12-05', desc: 'FEE', amt: -100, bal: 219900 }]);
+assert.strictEqual(A.stmtClosing(BL), 219900, 'closing balance from the CSV');
 assert.deepStrictEqual(J(A.parseBankCsv('Tarikh;Butiran;Amaun\n2026-12-01;X;-5.00\n2026-12-02;Y;(7.50)')).map(x => x.amt), [-500, -750]);
 const MB = A.matchBank(BL, [{ id: 'e1', kind: 'expense', amount: 380.1, accountId: 'bk', date: '2026-12-01' }, { id: 'e2', kind: 'income', amount: 1200, accountId: 'bk', date: '2026-12-20' }], 'bk');
 assert.deepStrictEqual(J(MB.map(x => x.match)), ['e1', '', ''], 'match by amount within 3 days only');

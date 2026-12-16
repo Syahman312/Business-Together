@@ -7,7 +7,7 @@
 // Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-17.3';
+const VERSION = '2026-12-18.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -16,7 +16,7 @@ const COMMON = ['id', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy', 'delet
 const TABLES = {
   Accounts: ['name', 'type', 'openingBalance', 'order', 'logo', 'loanAmount', 'loanRate', 'loanMonths', 'loanStart', 'loanMethod'],   // loan*: a loan / hire purchase schedule
   Categories: ['name', 'kind', 'parentId', 'group'],
-  Transactions: ['date', 'kind', 'amount', 'accountId', 'toAccountId', 'categoryId', 'partyId', 'shop', 'note', 'fileId', 'fileUrl', 'invoiceId', 'billId', 'recurringId', 'ledgerRef', 'assetId', 'creditId', 'receiptNo', 'project'],   // creditId: a credit note used up by a 'credit' or 'refund' row
+  Transactions: ['date', 'kind', 'amount', 'accountId', 'toAccountId', 'categoryId', 'partyId', 'shop', 'note', 'fileId', 'fileUrl', 'invoiceId', 'billId', 'recurringId', 'ledgerRef', 'assetId', 'creditId', 'receiptNo', 'project', 'clearedAt'],   // creditId: a credit note used up by a 'credit' or 'refund' row
   Customers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo', 'creditLimit'],
   Suppliers: ['name', 'phone', 'email', 'address', 'terms', 'tin', 'regNo'],
   Items: ['name', 'unitPrice', 'kind', 'active', 'trackStock', 'reorderLevel', 'costPrice', 'openingQty', 'taxRate'],
@@ -210,7 +210,7 @@ function applyChange(ss, cache, c, me, device) {
   if (!/^[\w-]{8,64}$/.test(inc.id)) throw new Error('Bad id');
   const T = readTable(ss, table, cache), old = T.byId[inc.id] || null;
   const shut = lockedMonths(ss, cache), hit = monthsOf(ss, cache, table, inc).concat(old ? monthsOf(ss, cache, table, old) : []).filter(m => shut[m]);
-  if (hit.length && !(table === 'Invoices' && old && reminded(old, inc))) throw new Error('Month ' + hit[0] + ' is locked: ask the owner to unlock it');
+  if (hit.length && !(table === 'Invoices' && old && reminded(old, inc)) && !(table === 'Transactions' && old && cleared(old, inc))) throw new Error('Month ' + hit[0] + ' is locked: ask the owner to unlock it');
   if (table === 'Closes' && old) ['lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'].forEach(k => inc[k] = old[k]);   // only lock / unlock change these
   if (table === 'Closes' && !old) ['lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'].forEach(k => inc[k] = '');
   const now = new Date().toISOString();
@@ -303,6 +303,8 @@ function decide(req, me) {
     return { ok: true, row: r };
   } finally { lock.releaseLock(); }
 }
+// marking an entry cleared on a bank statement is allowed in a locked month: nothing else may change
+const cleared = (old, inc) => String(old.clearedAt || '') !== String(inc.clearedAt || '') && TABLES.Transactions.every(k => k === 'clearedAt' || String(old[k]) === String(inc[k]));
 const reminded = (old, inc) => String(old.reminderCount || '') !== String(inc.reminderCount || '') && TABLES.Invoices.every(k => k === 'reminderCount' || k === 'lastReminderAt' || String(old[k]) === String(inc[k]));
 // The newest 400 log lines, without the before/after copies
 function readLog(req) {
@@ -428,7 +430,7 @@ function clean(table, row) {
     if (NUMBERS.indexOf(k) >= 0) { v = Number(v); if (!isFinite(v)) throw new Error(k + ' is not a number'); o[k] = Math.round(v * 100) / 100; }
     else o[k] = String(v).slice(0, 2000);
   });
-  ['date', 'issueDate', 'dueDate', 'billDate', 'nextDate', 'endDate', 'validUntil', 'purchaseDate', 'disposalDate', 'startDate', 'fromDate', 'toDate', 'loanStart', 'retentionDue', 'retireDate'].forEach(k => { if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(k + ' must be YYYY-MM-DD'); });
+  ['date', 'issueDate', 'dueDate', 'billDate', 'nextDate', 'endDate', 'validUntil', 'purchaseDate', 'disposalDate', 'startDate', 'fromDate', 'toDate', 'loanStart', 'retentionDue', 'retireDate', 'clearedAt'].forEach(k => { if (o[k] && !/^\d{4}-\d{2}-\d{2}$/.test(o[k])) throw new Error(k + ' must be YYYY-MM-DD'); });
   if ((table === 'Targets' || table === 'Closes') && !/^\d{4}-\d{2}$/.test(o.month)) throw new Error('month must be YYYY-MM');
   return o;
 }
@@ -472,12 +474,14 @@ function log(ss, me, device, action, table, id, text, before, after) {
 
 /* ---------------- Drive: receipts filed by month ---------------- */
 function upload(req, me) {
-  if (!/^(image\/(jpeg|png|webp|heic)|application\/pdf)$/.test(req.mime || '')) throw new Error('Only photos and PDFs can be uploaded');
+  const stmt = req.kind === 'statement';
+  if (stmt ? req.mime !== 'text/csv' : !/^(image\/(jpeg|png|webp|heic)|application\/pdf)$/.test(req.mime || '')) throw new Error(stmt ? 'Bank statements are uploaded as CSV' : 'Only photos and PDFs can be uploaded');
   if (!req.data || req.data.length > 14 * 1024 * 1024) throw new Error('File is too big (max 10 MB)');
-  const ext = req.mime === 'application/pdf' ? 'pdf' : req.mime.split('/')[1].replace('jpeg', 'jpg');
-  const bill = req.kind === 'bill', name = bill ? billName(req.date, req.shop, ext) : receiptName(req.date, req.shop, req.amount, ext);
+  const ext = stmt ? 'csv' : req.mime === 'application/pdf' ? 'pdf' : req.mime.split('/')[1].replace('jpeg', 'jpg');
+  const bill = req.kind === 'bill', name = stmt ? 'Bank_' + String(req.shop || '').replace(/[^\w\- ]+/g, '').replace(/\s+/g, '').slice(0, 60) + '_' + (/^\d{4}-\d{2}-\d{2}$/.test(req.date || '') ? req.date : 'statement') + '.' + ext
+    : bill ? billName(req.date, req.shop, ext) : receiptName(req.date, req.shop, req.amount, ext);
   const blob = Utilities.newBlob(Utilities.base64Decode(req.data), req.mime, name);
-  const f = monthFolder(bill ? 'Bills' : 'Receipts', req.date).createFile(blob);
+  const f = monthFolder(stmt ? 'Statements' : bill ? 'Bills' : 'Receipts', req.date).createFile(blob);
   f.setDescription('Uploaded by ' + me.email);
   return { fileId: f.getId(), url: f.getUrl() };
 }

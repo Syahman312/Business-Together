@@ -609,13 +609,25 @@ function parseBankCsv(text) {
   const R = csvRows(text), h = R.findIndex(r => r.some(c => /date|tarikh/i.test(c)) && r.some(c => /amount|amaun|debit|credit|withdraw|deposit|keluar|masuk/i.test(c)));
   if (h < 0) throw new Error('Could not find the header row (it needs a Date column and an Amount or Debit/Credit column)');
   const H = R[h], col = re => H.findIndex(c => re.test(c)), di = col(/date|tarikh/i), de = H.findIndex((c, i) => i !== di && /desc|detail|particular|narrat|reference|transaction|butiran|keterangan/i.test(c));
-  const am = col(/^(amount|amaun)|transaction amount/i), dr = col(/debit|withdraw|keluar/i), cr = col(/credit|deposit|masuk/i);
-  return R.slice(h + 1).map(r => ({ date: bankDate(r[di]), desc: de >= 0 ? r[de] : '', amt: am >= 0 && dr < 0 ? bankAmt(r[am]) : bankAmt(r[cr]) - Math.abs(bankAmt(r[dr])) })).filter(x => x.date && x.amt);
+  const am = col(/^(amount|amaun)|transaction amount/i), dr = col(/debit|withdraw|keluar/i), cr = col(/credit|deposit|masuk/i), bl = col(/balance|baki/i);
+  return R.slice(h + 1).map(r => Object.assign({ date: bankDate(r[di]), desc: de >= 0 ? r[de] : '', amt: am >= 0 && dr < 0 ? bankAmt(r[am]) : bankAmt(r[cr]) - Math.abs(bankAmt(r[dr])) }, bl >= 0 && String(r[bl] || '').trim() ? { bal: bankAmt(r[bl]) } : {})).filter(x => x.date && x.amt);
+}
+// closing balance printed on the statement: the running balance on its last line (banks list newest first or oldest first)
+function stmtClosing(lines) {
+  const B = lines.filter(l => l.bal != null); if (!B.length) return null;
+  return B[0].date > B[B.length - 1].date ? B[0].bal : B[B.length - 1].bal;
+}
+// statement vs the app on the statement's last day. explain: lines missing from the app, app entries missing from the statement
+function reconcile(lines, txs, acc, closing, appBal) {
+  const L = matchBank(lines, txs, acc.id), to = L.reduce((m, l) => l.date > m ? l.date : m, ''), from = L.reduce((m, l) => l.date < m ? l.date : m, '9999'), used = new Set(L.map(l => l.match));
+  const extra = txs.filter(t => live(t) && effect(t, acc.id) && t.date >= from && t.date <= to && !used.has(t.id) && !(t.clearedAt && t.clearedAt < from));
+  return { lines: L, from, to, extra, appBal, closing, diff: closing == null ? null : closing - appBal,
+    notInApp: L.filter(l => !l.match).reduce((a, l) => a + l.amt, 0), notOnStmt: extra.reduce((a, t) => a + effect(t, acc.id), 0) };
 }
 // each statement line is matched to one entry on that account with the same amount, within 3 days
 function matchBank(lines, txs, accId) {
-  const used = new Set();
-  return lines.map(l => { const c = txs.filter(t => live(t) && !used.has(t.id) && effect(t, accId) === l.amt && Math.abs(daysBetween(t.date, l.date)) <= 3).sort((a, b) => Math.abs(daysBetween(a.date, l.date)) - Math.abs(daysBetween(b.date, l.date)))[0];
+  const used = new Set(), from = lines.reduce((m, l) => l.date < m ? l.date : m, '9999');
+  return lines.map(l => { const c = txs.filter(t => live(t) && !used.has(t.id) && !(t.clearedAt && t.clearedAt < from) && effect(t, accId) === l.amt && Math.abs(daysBetween(t.date, l.date)) <= 3).sort((a, b) => Math.abs(daysBetween(a.date, l.date)) - Math.abs(daysBetween(b.date, l.date)))[0];
     if (c) used.add(c.id); return Object.assign({}, l, { match: c ? c.id : '' }); });
 }
 // chart axis: top of the scale rounded up to 1, 2, 2.5 or 5 × 10ⁿ; short labels in RM (cents in)
@@ -977,7 +989,7 @@ function txRow(t) {
   const c = cat(t.categoryId), out = t.kind === 'expense' || t.kind === 'ownerDraw' || t.kind === 'assetBuy' || t.kind === 'refund';
   const rc = t.status === 'pending' || t.status === 'rejected' ? pill(t.status) : t.kind !== 'expense' ? '' : t.fileId ? '<span class="pill p-lime">Receipt</span>' : S.outbox.some(o => o.type === 'file' && o.id === t.id) ? '<span class="pill p-lav">Uploading</span>' : '<span class="pill p-coral">No receipt</span>';
   return `<li style="${t.deletedAt || t.status === 'rejected' ? 'opacity:.45' : t.status === 'pending' ? 'opacity:.7' : ''}"><button class="item" ${t.invoiceId || t.creditId ? `data-act="doc" data-id="${t.creditId || t.invoiceId}"` : t.billId ? `data-act="bill" data-id="${t.billId}"` : t.assetId ? `data-act="asset" data-id="${t.assetId}"` : /^owner/.test(t.kind) ? `data-act="owner" data-id="${t.id}"` : t.kind === 'expense' ? `data-edit="${t.id}"` : ''}>${av(t.createdBy)}<span class="grow"><b>${esc(t.shop || (c && c.name) || t.kind)}</b><br><span class="muted" style="font-size:13px">${esc(t.date)} · ${esc(c ? c.name : 'No category')}${t.deletedAt ? ' · deleted' : ''}${pending(t.id) ? ' · not synced' : ''}</span></span>
-    <span style="text-align:right"><b class="${out ? '' : 'pos'}">${out ? '-' : '+'}${money(t.amount)}</b><br>${rc}</span></button></li>`;
+    <span style="text-align:right"><b class="${out ? '' : 'pos'}">${out ? '-' : '+'}${money(t.amount)}</b><br>${t.clearedAt ? `<span class="pill p-grey" title="Cleared on the bank statement to ${esc(t.clearedAt)}">✓ Bank</span> ` : ''}${rc}</span></button></li>`;
 }
 
 function viewExpenses() {
@@ -2802,10 +2814,11 @@ const closeOf = m => alive('Closes').find(c => c.month === m);
 // same months as monthsOf() in Code.gs
 const rowMonths = (table, r) => (table === 'Transactions' ? [r.date] : table === 'Bills' ? [r.billDate] : table === 'Invoices' ? [r.issueDate] : table === 'FixedAssets' ? [r.purchaseDate, r.disposalDate]
   : table === 'InvoiceLines' ? [(S.rows.Invoices.get(r.invoiceId) || {}).issueDate] : []).filter(Boolean).map(monthOf);
+const onlyCleared = (old, r) => Object.keys(Object.assign({}, old, r)).every(k => ['clearedAt', 'updatedAt', 'updatedBy'].includes(k) || String(old[k] ?? '') === String(r[k] ?? ''));
 const onlyReminder = (old, r) => Object.keys(Object.assign({}, old, r)).every(k => ['lastReminderAt', 'reminderCount', 'updatedAt', 'updatedBy'].includes(k) || String(old[k] ?? '') === String(r[k] ?? ''));
 function lockCheck(table, r, old) {
   const hit = rowMonths(table, r).concat(old ? rowMonths(table, old) : []).find(lockedMonth);
-  if (hit && !(table === 'Invoices' && old && onlyReminder(old, r))) { toast('Month ' + hit + ' is locked: ask the owner to unlock it'); throw new Error('locked'); }
+  if (hit && !(table === 'Invoices' && old && onlyReminder(old, r)) && !(table === 'Transactions' && old && onlyCleared(old, r))) { toast('Month ' + hit + ' is locked: ask the owner to unlock it'); throw new Error('locked'); }
 }
 function closeChecks(m) {
   const end = periodOf('month', m + '-01').to, today = todayMY(), inM = d => monthOf(d) === m;
@@ -2911,16 +2924,36 @@ function repForecast() {
 }
 function viewBank() {
   const A = accounts().filter(a => !isLiabAcc(a) || a.type === 'card'), B = S.bank || {};
-  const L = B.lines ? matchBank(B.lines, txs(), B.acc) : null, from = L && L.reduce((m, l) => l.date < m ? l.date : m, '9999'), to = L && L.reduce((m, l) => l.date > m ? l.date : m, '');
-  const used = new Set((L || []).map(l => l.match)), extra = L ? txs().filter(t => live(t) && effect(t, B.acc) && t.date >= from && t.date <= to && !used.has(t.id)) : [];
+  const a = S.rows.Accounts.get(B.acc), T = txs(), D = { txs: T };
+  const R = B.lines && a ? (() => { const to = B.lines.reduce((m, l) => l.date > m ? l.date : m, ''); return reconcile(B.lines, T, a, B.typed != null ? B.typed : stmtClosing(B.lines), balAt(a, D, to)); })() : null;
+  const L = R && R.lines, from = R && R.from, to = R && R.to, extra = R ? R.extra : [], toClear = L ? L.filter(l => l.match && (S.rows.Transactions.get(l.match) || {}).clearedAt !== to) : [];
+  const last = a && T.filter(t => live(t) && effect(t, a.id) && t.clearedAt).reduce((m, t) => t.clearedAt > m ? t.clearedAt : m, '');
+  const recon = R ? `<section class="card span2"><h2>Reconcile to ${esc(to)}</h2>
+    <p class="row spread" style="margin:4px 0"><span>Balance in the app on ${esc(to)}</span><b>${fmt(fromCents(R.appBal))}</b></p>
+    <form id="stmtbalform" class="row" style="gap:8px;align-items:flex-end;margin:4px 0"><span class="grow"><label for="bk-bal">Statement closing balance${B.typed == null && R.closing != null ? ' (from the file)' : ''}</label><input id="bk-bal" name="bal" inputmode="decimal" placeholder="As printed on the statement" value="${R.closing != null ? R.closing / 100 : ''}"></span><button class="btn">Use</button></form>
+    ${R.diff == null ? '<p class="muted">Type the closing balance to see the difference.</p>' : `<p class="row spread" style="margin:8px 0;font-size:18px"><b>Difference</b><b class="${R.diff ? 'neg' : 'pos'}">${R.diff ? fmt(fromCents(R.diff)) : 'RM 0.00 ✓ balanced'}</b></p>
+      ${R.diff ? `<p class="muted" style="font-size:13px;margin:0">Lines on the statement not in the app: ${fmt(fromCents(R.notInApp))}. In the app but not on the statement yet (e.g. a cheque not cleared): ${fmt(fromCents(R.notOnStmt))}.${R.diff - R.notInApp + R.notOnStmt ? ` The other ${fmt(fromCents(R.diff - R.notInApp + R.notOnStmt))} is from before ${esc(from)}: check the opening balance or an earlier statement.` : ' Add the missing lines; the rest clear on a later statement.'}</p>` : ''}`}
+    ${toClear.length ? `<button class="btn primary" style="margin-top:12px" data-act="bankclear">Mark ${toClear.length} matched as cleared</button>` : L.some(l => l.match) ? '<p class="muted" style="margin-top:12px">All matched entries are marked cleared.</p>' : ''}
+    <p class="muted" style="font-size:12px">Cleared entries are not matched again by a later statement.${last ? ' Last cleared on this account: ' + esc(last) + '.' : ''}</p></section>` : '';
   return `<div class="bento"><section class="card span2"><h2>Match a bank statement</h2><p class="muted" style="font-size:13px">Download the statement from your bank as CSV, then choose it here. Each line is ticked off when the app has an entry on that account with the same amount within 3 days. Nothing is saved until you add a missing entry.</p>
     <label for="bk-acc">Account</label><select id="bk-acc" data-bankacc>${opt(A, B.acc)}</select>
     <label class="btn" style="display:inline-flex;align-items:center;margin-top:10px;color:var(--text)">Choose CSV file<input type="file" accept=".csv,text/csv,text/plain" name="bankcsv" class="hide"></label>${B.err ? `<p class="neg" role="alert">${esc(B.err)}</p>` : ''}</section>
-  ${L ? `<section class="card span2"><h2>${L.filter(l => l.match).length} of ${L.length} lines matched · ${esc(from)} to ${esc(to)}</h2><ul class="list">${L.map((l, i) => `<li><span aria-hidden="true">${l.match ? '✅' : '⚠️'}</span><span class="grow">${esc(l.desc || '—')}<br><span class="muted" style="font-size:13px">${esc(l.date)}${l.match ? '' : ' · not in the app'}</span></span><b class="${l.amt > 0 ? 'pos' : ''}">${fmt(fromCents(l.amt))}</b>${l.match ? '' : `<button class="btn" data-act="bankadd" data-id="${i}">Add</button>`}</li>`).join('')}</ul></section>
+  ${recon}${L ? `<section class="card span2"><h2>${L.filter(l => l.match).length} of ${L.length} lines matched · ${esc(from)} to ${esc(to)}</h2><ul class="list">${L.map((l, i) => `<li><span aria-hidden="true">${l.match ? '✅' : '⚠️'}</span><span class="grow">${esc(l.desc || '—')}<br><span class="muted" style="font-size:13px">${esc(l.date)}${l.match ? '' : ' · not in the app'}</span></span><b class="${l.amt > 0 ? 'pos' : ''}">${fmt(fromCents(l.amt))}</b>${l.match ? '' : `<button class="btn" data-act="bankadd" data-id="${i}">Add</button>`}</li>`).join('')}</ul></section>
   <section class="card span2"><h2>In the app but not on the statement</h2>${extra.length ? `<ul class="list">${extra.map(txRow).join('')}</ul>` : '<p class="muted">None.</p>'}</section>` : ''}
   <section class="card span2"><h2>Bank rules</h2><form id="rulesform"><p class="muted" style="font-size:13px;margin-top:0">One rule per line: a word from the bank text = a category name. When you add a bank line, or type a shop, the first rule that matches picks the category.</p>
     <label for="bk-rules">Rules</label><textarea id="bk-rules" name="bankRules" rows="5" placeholder="grab = Transport&#10;tnb = Utilities&#10;shopee pay = Sales" ${S.me && S.me.role !== 'owner' ? 'readonly' : ''}>${esc(S.settings.bankRules || '')}</textarea>
     ${S.me && S.me.role !== 'owner' ? '<p class="muted">Only the owner can change the rules.</p>' : '<button class="btn primary" style="margin-top:10px">Save rules</button>'}</form></section></div>`;
+}
+// stamp each matched entry with the statement's last date; a copy of the CSV goes to Drive › Statements when online
+async function bankClear() {
+  const B = S.bank, a = S.rows.Accounts.get(B.acc), R = reconcile(B.lines, txs(), a, null, 0); let n = 0;
+  for (const l of R.lines) { const t = l.match && S.rows.Transactions.get(l.match); if (t && t.clearedAt !== R.to) { await save('Transactions', Object.assign({}, t, { clearedAt: R.to })); n++; } }
+  toast(n + ' entr' + (n === 1 ? 'y' : 'ies') + ' marked cleared');
+  if (B.text && !B.filed && navigator.onLine && CONFIG.API_URL) try {
+    const token = await freshToken(); if (!token) return;
+    const r = await api({ action: 'upload', token, device: device(), kind: 'statement', mime: 'text/csv', data: btoa(unescape(encodeURIComponent(B.text))), date: R.to, shop: a.name + '_' + R.from + '_to' });
+    B.filed = r.url; render();
+  } catch (x) { toast(/Only photos/.test(x.message) ? 'Update the server to keep statement copies in Drive' : 'Statement not copied to Drive: ' + x.message); }
 }
 function bankAdd(i) {
   const B = S.bank, l = B.lines[+i];
@@ -2964,7 +2997,7 @@ Object.assign(ACT, {
   cpl: () => { const m = S.closeMonth || addMonths(monthOf(todayMY()), -1); Object.assign(S, { repTab: 'statements', repKind: 'month', repRef: m + '-01' }); location.hash = 'reports'; },
   lock: () => lockAct(S.closeMonth || addMonths(monthOf(todayMY()), -1), 'lock'), unlock: () => lockAct(S.closeMonth || addMonths(monthOf(todayMY()), -1), 'unlock'),
   goal: () => goalForm(), reserve: id => { const r = accounts().find(a => a.type === 'taxReserve'); if (!r) { toast('Add an account of type "Tax reserve" first'); return accountForm(); } transferForm({ title: 'Move to tax reserve', amount: id, to: r.id, note: 'Tax set-aside' }); },
-  gobank: () => { location.hash = 'bank'; }, bankadd: id => bankAdd(id), stmt: id => stmtDlg(id), stmtm: id => { const [c, m] = id.split(':'); stmtDlg(c, m); },
+  gobank: () => { location.hash = 'bank'; }, bankadd: id => bankAdd(id), bankclear: () => bankClear(), stmt: id => stmtDlg(id), stmtm: id => { const [c, m] = id.split(':'); stmtDlg(c, m); },
   backup: () => backup(),
 });
 
@@ -3012,8 +3045,8 @@ document.addEventListener('change', async e => {
   if (e.target.name === 'qrfile' && e.target.files[0]) return setLogo(e.target.files[0], 'qr');
   if (e.target.dataset.mp) { S.mp = Object.assign({}, S.mp, { [e.target.dataset.mp]: e.target.value }); return render(); }
   if (e.target.name === 'mpcsv' && e.target.files[0]) { const M = Object.assign({}, S.mp, { acc: (S.mp || {}).acc || $('#mp-acc').value, err: '', res: null }); try { M.res = parsePayoutCsv(await e.target.files[0].text()); if (!M.res.days.length) throw new Error('No dated lines with an amount found'); } catch (x) { M.err = x.message; } S.mp = M; return render(); }
-  if (e.target.matches('[data-bankacc]')) { S.bank = Object.assign({}, S.bank, { acc: e.target.value }); return render(); }
-  if (e.target.name === 'bankcsv' && e.target.files[0]) { const acc = $('#bk-acc').value; try { S.bank = { acc, lines: parseBankCsv(await e.target.files[0].text()) }; } catch (x) { S.bank = { acc, err: x.message }; } return render(); }
+  if (e.target.matches('[data-bankacc]')) { S.bank = Object.assign({}, S.bank, { acc: e.target.value, typed: null }); return render(); }
+  if (e.target.name === 'bankcsv' && e.target.files[0]) { const acc = $('#bk-acc').value; try { const text = await e.target.files[0].text(); S.bank = { acc, text, lines: parseBankCsv(text) }; } catch (x) { S.bank = { acc, err: x.message }; } return render(); }
   if (!['cam', 'file'].includes(e.target.name) || !e.target.files[0]) return;
   try { pendingFile = await compress(e.target.files[0]); showPreview(); readReceipt(pendingFile); }
   catch (x) { toast(x.message); }
@@ -3044,6 +3077,7 @@ document.addEventListener('submit', async e => {
   if (which === 'salform') return saveSal(f);
   if (which === 'claimform') return saveClaim(f);
   if (which === 'sclaimform') return saveStaffClaim(f);
+  if (which === 'stmtbalform') { const v = String(d.bal).trim(); if (v && !isFinite(Number(v.replace(/,/g, '')))) return toast('Type the balance as a number'); S.bank.typed = v ? toCents(Number(v.replace(/,/g, ''))) : null; return render(); }
   if (which === 'leaveform') return saveLeave(f);
   if (which === 'loanform') return saveLoan(f);
   if (which === 'loanpayform') return saveLoanPay(f);

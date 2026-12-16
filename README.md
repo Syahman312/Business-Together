@@ -117,6 +117,12 @@ After updating Code.gs run **setup()** (adds the new columns), then Deploy → N
 - **Business zakat** (Reports → Zakat): working-capital method (cash + customers owe + stock − suppliers − SST − cards), 2.5% (Hijri) or 2.577% (calendar year), set your state's nisab. Loans are left out. *Record zakat paid* makes the expense.
 - After updating: paste the new Code.gs, run `setup()` once (adds the new sheets and columns), then Deploy → New version.
 
+### Bank reconciliation (server `2026-12-18.1`)
+- Bank page → *Match a bank statement*: choose the account and the bank's CSV. Each line is matched to an entry with the same amount within 3 days; *Add* the ones missing.
+- *Reconcile to <last date>* shows the app's balance on that day, the statement's closing balance (read from a Balance column, or type it) and the difference, split into lines missing from the app, entries not on the statement yet, and anything from before the statement.
+- *Mark matched as cleared* stamps those entries with the statement date (new `clearedAt` column on Transactions; shown as ✓ Bank). Cleared entries are not matched again by a later statement, and marking cleared works in a locked month. A copy of the CSV goes to Drive › Statements › month.
+- After updating: paste the new Code.gs, run `setup()` once (adds the `clearedAt` column), then Deploy → New version.
+
 ### How the reports count
 
 - Only approved, not deleted entries count. Waiting or rejected ones are left out.
