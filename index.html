@@ -552,7 +552,7 @@ function cp8dLine(e, t, end) {
   const rm = c => c ? String(Math.floor(c / 100)) : '', sen = c => c ? (c / 100).toFixed(2) : '', kids = Math.max(0, Math.floor(+e.children || 0));
   const ic = String(e.icNo || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 12) || '000000000000', d = String(end || '');
   return [String(e.name || '').replace(/\|/g, ' ').slice(0, 60), String(e.taxNo || '').replace(/\D/g, '').slice(-11), ic, e.taxCategory || 1, e.empStatus || 2, d ? d.slice(8, 10) + '-' + d.slice(5, 7) + '-' + d.slice(0, 4) : '',
-    2, kids || '', kids ? kids * 2000 : '', rm(t.gross), '', '', '', '', '', '', rm(t.epf), sen(t.zakat), sen(t.pcb), '', '', rm(t.socso)].join('|');
+    2, kids || '', kids ? kids * 2000 : '', rm(t.gross), '', '', '', '', '', '', rm(t.epf), sen(t.zakat), sen(t.pcb), '', '', rm((t.socso || 0) + (t.eis || 0))].join('|');
 }
 // retirement date for CP8D: left this year, else the one typed, else age 60 from a Malaysian IC (YYMMDD…)
 function retireDate(e, year) {
@@ -1550,7 +1550,7 @@ function empForm(id) {
   const e = id ? S.rows.Employees.get(id) : { startDate: todayMY() }, f = (k, l, t = 'text', x = '') => `<label for="e-${k}">${l}</label><input id="e-${k}" name="${k}" type="${t}" ${x} value="${esc(e[k] || '')}">`;
   openDlg(`<form id="empform"><h3 id="dlgtitle">${id ? 'Edit staff' : 'New staff'}</h3>${f('name', 'Name', 'text', 'required')}${f('position', 'Job')}${f('salary', 'Basic salary a month (RM)', 'text', 'inputmode="decimal" required')}
     <div class="row" style="gap:8px"><span class="grow">${f('startDate', 'Started', 'date')}</span><span class="grow">${f('endDate', 'Left', 'date')}</span></div>
-    ${f('phone', 'Phone (for WhatsApp)', 'tel')}${f('icNo', 'IC no.')}${f('bankAccount', 'Bank account')}${f('epfNo', 'EPF no.')}${f('socsoNo', 'SOCSO no.')}${f('taxNo', 'Tax no.')}
+    ${f('phone', 'Phone (for WhatsApp)', 'tel')}${f('staffNo', 'Staff no. (optional)')}${f('icNo', 'IC no. (or passport no.)')}${f('bankAccount', 'Bank account')}${f('epfNo', 'EPF no.')}${f('socsoNo', 'SOCSO no.')}${f('taxNo', 'Tax no.')}
     <label class="row" style="gap:10px;color:var(--text)"><input type="checkbox" name="over60" style="width:22px;min-height:22px" ${e.over60 === 'true' ? 'checked' : ''}> Aged 60 or more</label>
     <label for="e-st">Employment (for CP8D)</label><select id="e-st" name="empStatus">${[['2', 'Permanent'], ['3', 'Contract'], ['4', 'Part time'], ['5', 'Intern'], ['1', 'Director / partner'], ['6', 'Other']].map(([v, l]) => `<option value="${v}" ${String(e.empStatus || '2') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
     ${f('retireDate', 'Retires / contract ends (blank: age 60 from IC)', 'date')}
@@ -1560,7 +1560,7 @@ function empForm(id) {
 }
 async function saveEmp(form) {
   const d = Object.fromEntries(new FormData(form)), sal = num(d.salary); if (!(sal > 0)) return toast('Type the salary');
-  const keep = ['name', 'position', 'phone', 'startDate', 'endDate', 'icNo', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'note'].reduce((o, k) => (o[k] = d[k].trim(), o), {});
+  const keep = ['name', 'position', 'staffNo', 'phone', 'startDate', 'endDate', 'icNo', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'note'].reduce((o, k) => (o[k] = d[k].trim(), o), {});
   await save('Employees', Object.assign({}, S.rows.Employees.get(d.id) || {}, keep, { salary: fromCents(toCents(sal)), over60: d.over60 ? 'true' : 'false', empStatus: d.empStatus || '2', retireDate: d.retireDate, taxCategory: d.taxCategory || '1', children: Math.max(0, Math.floor(num(d.children))) || '', zakat: d.zakat.trim() === '' ? '' : fromCents(toCents(num(d.zakat))) }));
   dlg.close(); toast('Saved'); render();
 }
@@ -1828,7 +1828,7 @@ function itemForm(id) {
     <input type="hidden" name="id" value="${esc(id || '')}">
     <div class="row" style="margin-top:18px;gap:8px">${id ? '<button type="button" class="btn danger" data-act="delitem">Delete</button>' : ''}<span class="grow"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Save</button></div></form>`);
 }
-const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['nature', 'Nature of business'], ['ssmNo', 'SSM registration no.'], ['employerNo', 'Employer no. (E) at LHDN, for EA and CP8D'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
+const PROFILE = [['businessName', 'Business name'], ['businessType', 'Business type'], ['nature', 'Nature of business'], ['ssmNo', 'SSM registration no.'], ['employerNo', 'Employer no. (E) at LHDN, for EA and CP8D'], ['lhdnBranch', 'LHDN branch (state) for EA'], ['eaOfficer', 'Officer who signs the EA forms'], ['eaOfficerTitle', 'Their designation'], ['address', 'Address'], ['phone', 'Phone'], ['email', 'Email'],
   ['bankDetails', 'Bank details on invoices'], ['invoicePrefix', 'Invoice prefix'], ['quotePrefix', 'Quotation prefix'], ['defaultTerms', 'Default payment terms (days)'], ['invoiceNote', 'Note at the bottom of invoices'],
   ['fyEnd', 'Financial year end (MM-DD)'], ['tin', 'TIN (e-Invoice)'], ['msic', 'MSIC code (e-Invoice)'], ['sstNo', 'SST registration no. (turns on SST on invoice lines)'], ['sstRate', 'Usual SST rate % for new lines (e.g. 8)'],
   ['#', 'Approvals and reports'], ['approvalMode', 'Approvals'], ['framework', 'Reporting standard'], ['eclRates', 'MFRS expected credit loss % (not due, 1–30, 31–60, 61–90, over 90 days)'], ['transitionDate', 'MFRS transition date (optional)'],
@@ -1989,20 +1989,45 @@ async function saveLeave(f) {
 
 /* --- year end: EA form per staff member and the CP8D list for LHDN --- */
 function yearPay(empId, y) {
-  return alive('Payslips').filter(p => p.employeeId === empId && String(p.month).slice(0, 4) === String(y)).reduce((a, p) => ({ gross: a.gross + c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime'), epf: a.epf + c$(p, 'epfEe'), socso: a.socso + c$(p, 'socsoEe'), eis: a.eis + c$(p, 'eisEe'), pcb: a.pcb + c$(p, 'pcb'), zakat: a.zakat + c$(p, 'zakat'), n: a.n + 1 }), { gross: 0, epf: 0, socso: 0, eis: 0, pcb: 0, zakat: 0, n: 0 });
+  return alive('Payslips').filter(p => p.employeeId === empId && String(p.month).slice(0, 4) === String(y)).reduce((a, p) => ({ gross: a.gross + c$(p, 'basic') + c$(p, 'allowance') + c$(p, 'overtime'), salary: a.salary + c$(p, 'basic') + c$(p, 'overtime'), allowance: a.allowance + c$(p, 'allowance'), epf: a.epf + c$(p, 'epfEe'), socso: a.socso + c$(p, 'socsoEe'), eis: a.eis + c$(p, 'eisEe'), pcb: a.pcb + c$(p, 'pcb'), zakat: a.zakat + c$(p, 'zakat'), n: a.n + 1 }), { gross: 0, salary: 0, allowance: 0, epf: 0, socso: 0, eis: 0, pcb: 0, zakat: 0, n: 0 });
 }
 const eaYear = () => S.eaYear || String(new Date().getFullYear() - (new Date().getMonth() < 3 ? 1 : 0));
+const dmy = d => String(d || '').split('-').reverse().join('-');
+// LHDN Borang EA (C.P.8A, Pin. 2023), private sector: same sections, numbering and wording as the official form
 function printEa(empId) {
-  const y = eaYear(), e = S.rows.Employees.get(empId) || {}, s = S.settings, t = yearPay(empId, y), M = v => fmt(fromCents(v)).replace('RM ', ''), w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print');
-  const C = 'border:1px solid #999;padding:6px 8px', row = (a, b) => `<tr><td style="${C}">${a}</td><td style="${C};text-align:right;width:30%">${b}</td></tr>`, head = x => `<tr><td colspan="2" style="${C};background:#eef3e0"><b>${x}</b></td></tr>`;
-  w.document.write(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>EA ${esc(e.name || '')} ${y}</title><style>body{font:13px system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;color:#111}table{width:100%;border-collapse:collapse;margin-top:12px}</style>
-    <h2 style="margin:0">Statement of remuneration ${y} (EA)</h2><p style="color:#555;margin:4px 0">Copy these figures into LHDN's official Borang EA (C.P.8A) and give it to the staff member by 28 February.</p>
-    <table>${head('Employer')}${row('Name', esc(s.businessName || ''))}${row('Employer no. (E)', esc(s.employerNo || '-'))}${row('Address', esc(s.address || '').replace(/\n/g, '<br>'))}
-    ${head('Employee')}${row('Name', esc(e.name || ''))}${row('IC no.', esc(e.icNo || '-'))}${row('Income tax no.', esc(e.taxNo || '-'))}${row('EPF no.', esc(e.epfNo || '-'))}${row('SOCSO no.', esc(e.socsoNo || '-'))}${row('Position', esc(e.position || '-'))}${row('Started', esc(e.startDate || '-'))}${e.endDate ? row('Left', esc(e.endDate)) : ''}
-    ${head('B. Employment income (RM)')}${row('1(a) Gross salary, wages, overtime and allowances', M(t.gross))}${row('Total', '<b>' + M(t.gross) + '</b>')}
-    ${head('D. Deductions (RM)')}${row('1. Monthly tax deductions (PCB) paid to LHDN', M(t.pcb))}${row('3. Zakat paid through salary', M(t.zakat))}
-    ${head('E. Contributions by the employee (RM)')}${row('1. EPF (KWSP)', M(t.epf))}${row('2. SOCSO (PERKESO)', M(t.socso))}${row('3. EIS (SIP)', M(t.eis))}</table>
-    <p style="color:#777;font-size:11px;margin-top:20px">From ${t.n} payslip${t.n === 1 ? '' : 's'} in the app. Benefits in kind, accommodation and tax-exempt allowances are not tracked: add them on the official form if any.</p><script>onload=()=>print()<\/script>`);
+  const y = eaYear(), e = S.rows.Employees.get(empId) || {}, s = S.settings, t = yearPay(empId, y), w = window.open('', '_blank'); if (!w) return toast('Allow pop-ups to print');
+  const M = c => c ? (c / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-', kids = Math.max(0, Math.floor(+e.children || 0));
+  const ic = String(e.icNo || '').replace(/\D/g, ''), isIc = ic.length === 12, part = (e.startDate || '') > y + '-01-01' || (e.endDate && e.endDate.slice(0, 4) === y);
+  const n = staff().filter(x => yearPay(x.id, y).n).findIndex(x => x.id === empId) + 1;
+  const L = (k, l, v, x = '') => `<tr><td class="k">${k}</td><td>${l}</td><td class="v">${v}</td>${x}</tr>`, H = (k, l, sub = '') => `<tr class="h"><td class="k"><b>${k}</b></td><td colspan="2"><b>${l}</b>${sub ? '<br><small>' + sub + '</small>' : ''}</td></tr>`;
+  const F = (l, v) => `<span class="f"><span>${l}</span><b>${esc(v || '-')}</b></span>`;
+  w.document.write(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>EA ${esc(e.name || '')} ${y}</title>
+  <style>@page{size:A4;margin:12mm}body{font:11.5px system-ui,sans-serif;max-width:780px;margin:16px auto;padding:0 12px;color:#111}table{width:100%;border-collapse:collapse}td{padding:3px 4px;vertical-align:top}
+  .k{width:28px}.v{width:120px;text-align:right;border-bottom:1px dotted #888;font-variant-numeric:tabular-nums}.h td{padding-top:10px}.h .k b{background:#111;color:#fff;padding:1px 6px}
+  .f{display:flex;gap:6px;padding:2px 0}.f span{color:#444;white-space:nowrap}.f b{flex:1;border-bottom:1px dotted #888;font-weight:600}.g{display:grid;grid-template-columns:1fr 1fr;column-gap:18px}
+  .bar{background:#111;color:#fff;text-align:center;font-weight:700;padding:4px;margin:8px 0}.box{border:1px solid #111;padding:8px;margin-top:14px}
+  @media print{body{font-size:10px;margin:0}td{padding:1.5px 4px}.h td{padding-top:6px}.f{padding:1px 0}.bar{margin:5px 0;-webkit-print-color-adjust:exact;print-color-adjust:exact}.h .k b{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style>
+  <table><tr><td style="width:33%">(C.P.8A - Pin. 2023)</td><td style="text-align:center">MALAYSIA<br><b style="font-size:16px">INCOME TAX</b></td><td style="text-align:right"><b>PRIVATE SECTOR Employee's<br>Statement of Remuneration</b> <b style="font-size:26px">EA</b></td></tr></table>
+  <div class="g">${F('Serial No.', y + '-' + String(n).padStart(3, '0'))}${F("Employee's Tax Identification No. (TIN)", e.taxNo)}${F("Employer's No. E", s.employerNo)}${F('LHDNM State', s.lhdnBranch)}</div>
+  <p style="text-align:center;margin:6px 0 0"><b>STATEMENT OF REMUNERATION FROM EMPLOYMENT FOR THE YEAR ENDED 31 DECEMBER ${y}</b></p>
+  <div class="bar">THIS FORM EA MUST BE PREPARED AND PROVIDED TO THE EMPLOYEE FOR INCOME TAX PURPOSE</div>
+  <table>${H('A', 'PARTICULARS OF EMPLOYEE')}</table>
+  ${F('1. Full Name of Employee / Pensioner (Mr./Miss/Madam)', e.name)}<div class="g">${F('2. Job Designation', e.position)}${F('3. Staff No. / Payroll No.', e.staffNo)}${F('4. New I.C. No', isIc ? ic.replace(/^(\d{6})(\d{2})(\d{4})$/, '$1-$2-$3') : '')}${F('5. Passport No.', isIc ? '' : e.icNo)}${F('6. EPF No.', e.epfNo)}${F('7. SOCSO No.', e.socsoNo)}${F('8. Number of children qualified for tax relief', kids || '-')}
+  <span>${part ? `9. Period of employment less than a year:${F('(a) Date of commencement', e.startDate > y + '-01-01' ? dmy(e.startDate) : '')}${F('(b) Date of cessation', e.endDate && e.endDate.slice(0, 4) === y ? dmy(e.endDate) : '')}` : ''}</span></div>
+  <table>${H('B', 'EMPLOYMENT INCOME, BENEFITS AND LIVING ACCOMMODATION', '(Excluding Tax Exempt Allowances / Perquisites / Gifts / Benefits)')}<tr><td></td><td></td><td class="v" style="border:0"><b>RM</b></td></tr>
+    ${L('1.', '(a) Gross salary, wages or leave pay (including overtime pay)', M(t.salary))}${L('', '(b) Fees (including director fees), commission or bonus', '-')}
+    ${L('', '(c) Gross tips, perquisites, awards / rewards or other allowances' + (t.allowance ? ' (Details of payment: allowances)' : ''), M(t.allowance))}${L('', '(d) Income tax borne by the employer in respect of his employee', '-')}
+    ${L('', '(e) Employee Share Option Scheme (ESOS) benefit', '-')}${L('', '(f) Gratuity', '-')}${L('2.', 'Details of arrears and others for preceding years paid in the current year', '-')}
+    ${L('3.', 'Benefits in kind', '-')}${L('4.', 'Value of living accommodation provided', '-')}${L('5.', 'Refund from unapproved Provident / Pension Fund', '-')}${L('6.', 'Compensation for loss of employment', '-')}
+    ${H('C', 'PENSION AND OTHERS')}${L('1.', 'Pension', '-')}${L('2.', 'Annuities or other periodical payments', '-')}<tr><td></td><td><b>TOTAL</b></td><td class="v" style="border-top:1px solid #111;border-bottom:3px double #111"><b>${M(t.gross)}</b></td></tr>
+    ${H('D', 'TOTAL DEDUCTION')}${L('1.', 'Monthly tax deductions (MTD) remitted to LHDNM', M(t.pcb))}${L('2.', 'CP38 deductions remitted to LHDNM', '-')}${L('3.', '<i>Zakat</i> paid via salary deduction', M(t.zakat))}
+    ${L('4.', 'Approved donations / gifts / contributions via salary deduction', '-')}${L('5.', 'Total claim for deduction by employee via Form TP1 in respect of: (a) Relief RM - &nbsp; (b) <i>Zakat</i> other than that paid via monthly salary deduction RM -', '')}
+    ${L('6.', 'Total qualifying child relief', kids ? M(kids * 200000) : '-')}
+    ${H('E', 'CONTRIBUTIONS PAID BY EMPLOYEE TO APPROVED PROVIDENT / PENSION FUND AND SOCSO')}${L('1.', 'Name of Provident Fund: <b>KUMPULAN WANG SIMPANAN PEKERJA (KWSP)</b><br>Amount of compulsory contribution paid (state the employee\'s share of contribution only)', 'RM ' + M(t.epf))}
+    ${L('2.', 'SOCSO: Amount of compulsory contribution paid (state the employee\'s share of contribution only)', 'RM ' + M(t.socso + t.eis))}
+    ${H('F', 'TOTAL TAX EXEMPT ALLOWANCES / PERQUISITES / GIFTS / BENEFITS')}<tr><td></td><td></td><td class="v">RM -</td></tr></table>
+  <div class="g" style="align-items:end"><div>${F('Date:', dmy(todayMY()))}</div><div class="box">${F('Name of Officer', s.eaOfficer)}${F('Designation', s.eaOfficerTitle)}${F('Name and Address of Employer', s.businessName)}<div style="padding-left:8px">${esc(s.address || '').replace(/\n/g, '<br>')}</div>${F("Employer's Telephone No.", s.phone)}</div></div>
+  <p style="color:#777;font-size:10px;margin-top:10px">Made from ${t.n} payslip${t.n === 1 ? '' : 's'}. The app does not record bonus, benefits in kind, housing, ESOS, CP38, donations or tax-exempt allowances: if any were given, write them on this form before handing it over. SOCSO includes EIS (SIP) as LHDN's notes ask.</p><script>onload=()=>print()<\/script>`);
   w.document.close();
 }
 function cp8dTxt() {

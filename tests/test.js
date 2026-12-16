@@ -146,7 +146,7 @@ assert.deepStrictEqual(J(A.leaveEntitlement('2019-01-01', 2026)), { annual: 16, 
 assert.deepStrictEqual(J(A.priceFor({ cost: 20, feePct: 15, fixed: 1, marginPct: 20 })), { price: 3231, fees: 585, profit: 646 }, 'price after fees and margin');
 assert.strictEqual(A.priceFor({ cost: 20, feePct: 60, marginPct: 40 }), null, 'impossible margin');
 // LHDN's own Txt data Example 1, less the fields the app does not track (BIK, accommodation, ESOS, exempt, TP1, CP38, medical)
-assert.strictEqual(A.cp8dLine({ name: 'Ali bin Ahmad', taxNo: 'IG03770324020', icNo: '730510-12-5580', taxCategory: 3, empStatus: 2, children: 1 }, { gross: 5000070, epf: 360090, zakat: 170020, pcb: 255525, socso: 15090 }, '2025-12-15'),
+assert.strictEqual(A.cp8dLine({ name: 'Ali bin Ahmad', taxNo: 'IG03770324020', icNo: '730510-12-5580', taxCategory: 3, empStatus: 2, children: 1 }, { gross: 5000070, epf: 360090, zakat: 170020, pcb: 255525, socso: 11090, eis: 4000 }, '2025-12-15'),
   'Ali bin Ahmad|03770324020|730510125580|3|2|15-12-2025|2|1|2000|50000|||||||3600|1700.20|2555.25|||150', 'CP8D line per the LHDN layout');
 assert.strictEqual(A.cp8dLine({ name: 'X' }, { gross: 100 }, '2030-01-01').split('|').length, 22, 'CP8D has 22 fields');
 assert.deepStrictEqual([A.retireDate({ icNo: '730510-12-5580' }, 2026), A.retireDate({ icNo: '020101-10-1234' }, 2026), A.retireDate({ icNo: '900101', endDate: '2026-08-31' }, 2026), A.retireDate({}, 2026)], ['2033-05-10', '2062-01-01', '2026-08-31', ''], 'retirement date for CP8D');

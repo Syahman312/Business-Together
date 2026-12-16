@@ -7,7 +7,7 @@
 // Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-17.2';
+const VERSION = '2026-12-17.3';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -31,7 +31,7 @@ const TABLES = {
   Closes: ['month', 'checklist', 'lockedAt', 'lockedBy', 'unlockedAt', 'unlockedBy'],
   WorkLogs: ['date', 'type', 'customerId', 'project', 'hours', 'km', 'rate', 'note', 'invoiceId', 'txId'],   // type: time or trip
   StockMoves: ['date', 'itemId', 'qty', 'unitCost', 'note', 'billId'],   // stock in (+) and adjustments (±); sales come from invoice lines
-  Employees: ['name', 'icNo', 'position', 'salary', 'startDate', 'endDate', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'over60', 'note', 'phone', 'taxCategory', 'children', 'zakat', 'empStatus', 'retireDate'],
+  Employees: ['name', 'icNo', 'position', 'salary', 'startDate', 'endDate', 'bankAccount', 'epfNo', 'socsoNo', 'taxNo', 'over60', 'note', 'phone', 'taxCategory', 'children', 'zakat', 'empStatus', 'retireDate', 'staffNo'],
   Renewals: ['name', 'dueDate', 'repeat', 'remindDays', 'note'],   // licences, insurance, road tax… repeat: yearly or once
   Claims: ['employeeId', 'date', 'amount', 'categoryId', 'note', 'fileId', 'fileUrl', 'txId'],   // staff paid out of pocket; paid back with their salary
   Leaves: ['employeeId', 'type', 'fromDate', 'toDate', 'days', 'note'],
@@ -42,7 +42,7 @@ const PLAIN = { Members: ['email', 'name', 'role', 'active', 'share'], Log: ['at
 // Tables the app may write in this phase. Later phases add to this list.
 const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes', 'WorkLogs', 'StockMoves', 'Employees', 'Payslips', 'Renewals', 'Claims', 'Leaves', 'PurchaseOrders'];
 // Settings keys anyone signed in may read; only the owner may change them
-const PROFILE = ['businessName', 'zakatNisab', 'employerNo', 'businessType', 'nature', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
+const PROFILE = ['businessName', 'zakatNisab', 'employerNo', 'lhdnBranch', 'eaOfficer', 'eaOfficerTitle', 'businessType', 'nature', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
   'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal', 'taxRate', 'mileageRate', 'hourlyRate', 'bankRules', 'sstRate'];
 const NUMBERS = ['tax', 'fxTotal', 'taxRate', 'creditLimit', 'loanAmount', 'loanRate', 'loanMonths', 'retention', 'remindDays', 'days', 'openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay', 'cost', 'lifeMonths', 'residual', 'disposalAmount', 'monthlyPayment', 'rate', 'hours', 'km', 'unitCost', 'reorderLevel', 'costPrice', 'openingQty', 'salary', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net'];
 const cols = t => COMMON.concat(TABLES[t]);
