@@ -1026,6 +1026,9 @@ function viewSettings() {
     <p class="muted" style="font-size:12px;margin-top:14px">Tap a chart bar to see its numbers; tap again to open it.</p></section>
   <section class="card"><h2>Control</h2><p class="muted" style="font-size:13px;margin:0 0 10px">Approvals: ${esc(MODES[mode()])}</p><div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" data-act="goalerts">Needs you</button><button class="btn" data-act="golog">Activity log</button><button class="btn" data-act="goclose">Month-end close</button><button class="btn" data-act="gobank">Bank statement</button></div></section>
   <section class="card"><h2>Ledger link</h2><p class="muted" style="font-size:13px;margin:0 0 6px">Your capital in and drawings also go to your personal Ledger.</p><p style="font-size:13px" class="${/^Error/.test(S.settings.ledgerStatus || '') ? 'neg' : ''}">${esc(S.settings.ledgerStatus || 'Not set up: add LEDGER_URL, LEDGER_KEY and LEDGER_ACCOUNT in Script Properties (see README).')}</p></section>
+  <section class="card"><h2>Queue link</h2><p class="muted" style="font-size:13px;margin:0 0 6px">Orders you mark Done in Queue come in here as paid invoices, every morning and when you sync.</p>
+    ${S.me && S.me.role !== 'owner' ? '' : `<label for="q-acc">Money goes into</label><select id="q-acc" data-queueacc><option value="">Pick an account</option>${accounts().filter(a => a.type === 'bank' || a.type === 'cash').map(a => `<option value="${a.id}" ${S.settings.queueAccountId === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`}
+    <p style="font-size:13px" class="${/^Error/.test(S.settings.queueStatus || '') ? 'neg' : ''}">${esc(S.settings.queueStatus || 'Not set up: add QUEUE_URL and QUEUE_KEY in Script Properties (see README).')}</p></section>
   <section class="card"><h2>Backup</h2><p class="muted" style="font-size:13px">Everything on this phone, as one file. The Google Sheet stays the main copy.</p><button class="btn" data-act="backup">Download backup</button></section>
   </div>`;
 }
@@ -1879,6 +1882,12 @@ async function setLogo(file, kind) {
   toast(file ? 'Saving ' + what + '…' : 'Removing ' + what + '…');
   try { const r = await api(body); S.settings = r.settings; await meta('settings', S.settings); toast(file ? what + ' saved. New PDFs will show it.' : what + ' removed'); dlg.close(); render(); profileForm(); }
   catch (e) { toast(e.message); }
+}
+// owner picks the account Queue sales are paid into; saved on the server like the profile (owner only, online)
+async function saveQueueAcc(id) {
+  const token = await freshToken(); if (!token) return toast('Sign in again first');
+  try { const r = await api({ action: 'settings', token, device: device(), values: { queueAccountId: id } }); S.settings = r.settings; await meta('settings', S.settings); toast('Saved'); render(); }
+  catch (e) { toast(e.message); render(); }
 }
 async function saveProfile(form) {
   // shortcut: profile saves straight to the server (owner only, online); fine for rare edits, queue it if that ever hurts
@@ -3045,6 +3054,7 @@ document.addEventListener('change', async e => {
   if (e.target.name === 'qrfile' && e.target.files[0]) return setLogo(e.target.files[0], 'qr');
   if (e.target.dataset.mp) { S.mp = Object.assign({}, S.mp, { [e.target.dataset.mp]: e.target.value }); return render(); }
   if (e.target.name === 'mpcsv' && e.target.files[0]) { const M = Object.assign({}, S.mp, { acc: (S.mp || {}).acc || $('#mp-acc').value, err: '', res: null }); try { M.res = parsePayoutCsv(await e.target.files[0].text()); if (!M.res.days.length) throw new Error('No dated lines with an amount found'); } catch (x) { M.err = x.message; } S.mp = M; return render(); }
+  if (e.target.matches('[data-queueacc]')) return saveQueueAcc(e.target.value);
   if (e.target.matches('[data-bankacc]')) { S.bank = Object.assign({}, S.bank, { acc: e.target.value, typed: null }); return render(); }
   if (e.target.name === 'bankcsv' && e.target.files[0]) { const acc = $('#bk-acc').value; try { const text = await e.target.files[0].text(); S.bank = { acc, text, lines: parseBankCsv(text) }; } catch (x) { S.bank = { acc, err: x.message }; } return render(); }
   if (!['cam', 'file'].includes(e.target.name) || !e.target.files[0]) return;

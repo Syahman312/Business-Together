@@ -6,8 +6,9 @@
 // Phase 6 adds WhatsApp reminders, the morning email digest and receipt reading (OCR).
 // Phase 7 adds month-end close and locking, sales goals, the tax set-aside and tax helper (in the app).
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
+// Queue link: finished orders from the Queue booking app come in as paid invoices.
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-18.1';
+const VERSION = '2026-12-18.2';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -43,7 +44,7 @@ const PLAIN = { Members: ['email', 'name', 'role', 'active', 'share'], Log: ['at
 const WRITABLE = ['Accounts', 'Categories', 'Transactions', 'Customers', 'Items', 'Invoices', 'InvoiceLines', 'Quotes', 'Suppliers', 'Bills', 'Recurring', 'Targets', 'FixedAssets', 'Leases', 'Closes', 'WorkLogs', 'StockMoves', 'Employees', 'Payslips', 'Renewals', 'Claims', 'Leaves', 'PurchaseOrders'];
 // Settings keys anyone signed in may read; only the owner may change them
 const PROFILE = ['businessName', 'zakatNisab', 'employerNo', 'lhdnBranch', 'eaOfficer', 'eaOfficerTitle', 'businessType', 'nature', 'ssmNo', 'tin', 'msic', 'sstNo', 'address', 'phone', 'email', 'bankDetails', 'invoicePrefix', 'quotePrefix', 'defaultTerms', 'invoiceNote', 'fyEnd',
-  'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal', 'taxRate', 'mileageRate', 'hourlyRate', 'bankRules', 'sstRate'];
+  'approvalMode', 'framework', 'eclRates', 'transitionDate', 'digestEmail', 'waTemplateFriendly', 'waTemplateFirm', 'waTemplateFinal', 'taxRate', 'mileageRate', 'hourlyRate', 'bankRules', 'sstRate', 'queueAccountId'];
 const NUMBERS = ['tax', 'fxTotal', 'taxRate', 'creditLimit', 'loanAmount', 'loanRate', 'loanMonths', 'retention', 'remindDays', 'days', 'openingBalance', 'order', 'amount', 'terms', 'unitPrice', 'subtotal', 'discount', 'total', 'paid', 'qty', 'reminderCount', 'anchorDay', 'cost', 'lifeMonths', 'residual', 'disposalAmount', 'monthlyPayment', 'rate', 'hours', 'km', 'unitCost', 'reorderLevel', 'costPrice', 'openingQty', 'salary', 'basic', 'allowance', 'overtime', 'deduction', 'epfEe', 'epfEr', 'socsoEe', 'socsoEr', 'eisEe', 'eisEr', 'pcb', 'net'];
 const cols = t => COMMON.concat(TABLES[t]);
 
@@ -197,6 +198,7 @@ function sync(req, me) {
     });
     Object.keys(touched).forEach(id => { try { refreshDoc(ss, cache, id); } catch (x) {} });
     if ((req.changes || []).some(c => c && c.row && /^owner/.test(c.row.kind))) { try { pushLedger(ss, cache); } catch (x) {} }
+    if (queueDue()) { try { pullQueue(ss, cache); } catch (x) {} }   // before the pull below, so new invoices reach this phone now
     const now = new Date().toISOString(), since = String(req.since || ''), rows = [];
     WRITABLE.forEach(t => readTable(ss, t, cache).list.forEach(r => { if (!since || String(r.syncedAt) > since) rows.push({ table: t, row: r }); }));
     return { ok: true, now: now, results: results, rows: rows, settings: settings(), members: members().filter(m => m.active).map(m => ({ email: m.email, name: m.name, role: m.role, share: m.share })), me: { email: me.email, role: me.role }, v: VERSION };
@@ -386,6 +388,69 @@ function pushLedger(ss, cache) {
     setSetting('ledgerStatus', 'OK · ' + need.length + ' sent ' + Utilities.formatDate(new Date(), TZ, 'd MMM HH:mm'));
     return 'sent ' + need.length;
   } catch (e) { setSetting('ledgerStatus', 'Error: ' + e.message); throw e; }
+}
+
+/* ---------------- Queue link: finished orders from the Queue booking app become paid invoices ---------------- */
+// Script Properties: QUEUE_URL (Queue's /exec), QUEUE_KEY (the EXPORT_KEY in Queue's script). The account the money goes into is
+// picked in Settings → Queue link (queueAccountId). Ids are fixed (queue-<order no.>), so an order is added once, even if its invoice is deleted later.
+const qId = s => 'queue-' + String(s).replace(/[^\w-]/g, '').slice(0, 40);
+const qText = (v, n) => String(v == null ? '' : v).replace(/^[=+\-@\s]+/, '').slice(0, n);   // public text: never a Sheets formula
+const qOk = o => !!o && /^[A-Za-z0-9]{1,20}$/.test(String(o.id)) && /^\d{4}-\d{2}-\d{2}$/.test(String(o.date)) && isFinite(Number(o.total)) && Number(o.total) > 0;
+// at most one fetch every 10 minutes from sync; the 5am trigger catches the rest
+function queueDue() {
+  const P = PropertiesService.getScriptProperties(); if (!P.getProperty('QUEUE_URL') || !P.getProperty('QUEUE_KEY')) return false;
+  const C = CacheService.getScriptCache(); if (C.get('queueAt')) return false; C.put('queueAt', '1', 600); return true;
+}
+function queueDaily() {
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(60000)) return 'busy';
+  try { return pullQueue(book(), {}); } finally { lock.releaseLock(); }
+}
+function pullQueue(ss, cache) {
+  const P = PropertiesService.getScriptProperties(), url = P.getProperty('QUEUE_URL'), key = P.getProperty('QUEUE_KEY');
+  if (!url || !key) return 'off';
+  try {
+    const acc = readTable(ss, 'Accounts', cache).byId[settings().queueAccountId];
+    if (!acc || acc.deletedAt) throw new Error('Pick the account the money goes into (Settings → Queue link)');
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) throw new Error('QUEUE_URL must be the Queue /exec link');
+    const res = UrlFetchApp.fetch(url, { method: 'post', contentType: 'text/plain', payload: JSON.stringify({ action: 'export', key: key }), muteHttpExceptions: true });
+    let j = {}; try { j = JSON.parse(res.getContentText() || '{}'); } catch (x) { throw new Error('Queue did not answer (check QUEUE_URL)'); }
+    if (!j.ok) throw new Error('Queue: ' + (j.error || 'no answer'));
+    const r = importQueue(ss, cache, Array.isArray(j.orders) ? j.orders : [], acc.id, new Date().toISOString());
+    setSetting('queueStatus', 'OK · ' + (r.added ? r.added + ' order' + (r.added > 1 ? 's' : '') + ' added' : 'nothing new') + (r.locked ? ' · ' + r.locked + ' waiting: month locked' : '') + ' · ' + Utilities.formatDate(new Date(), TZ, 'd MMM HH:mm'));
+    return 'added ' + r.added;
+  } catch (e) { setSetting('queueStatus', 'Error: ' + e.message); throw e; }
+}
+// The invoice, its lines and the payment for one Queue order (pure, so it can be tested). Lines must add up to the order's total, else one line.
+function queueRows(o, accId, custId, catId, number, now) {
+  const id = qId(o.id), c = v => Math.round((Number(v) || 0) * 100), base = { createdAt: now, createdBy: 'queue', updatedAt: now, updatedBy: 'queue', deletedAt: '', status: 'approved', syncedAt: now };
+  let L = (Array.isArray(o.lines) ? o.lines : []).slice(0, 50).map(l => ({ qty: Number(l && l.qty) || 0, price: Number(l && l.unitPrice) || 0, desc: qText(l && l.desc, 200) }));
+  if (!L.length || L.some(l => !(l.qty > 0) || l.price < 0) || L.reduce((s, l) => s + Math.round(c(l.price) * l.qty), 0) !== c(o.total)) L = [{ qty: 1, price: c(o.total) / 100, desc: qText(o.summary, 200) || 'Queue order' }];
+  const lines = L.map((l, i) => Object.assign({ id: id + '-L' + (i + 1), invoiceId: id, itemId: '', description: l.desc, qty: l.qty, unitPrice: Math.round(c(l.price)) / 100, amount: Math.round(c(l.price) * l.qty) / 100, taxRate: '', depositId: '' }, base));
+  const inv = Object.assign({ id: id, number: number, customerId: custId, issueDate: o.date, dueDate: o.date, subtotal: 0, discount: 0, total: 0, paid: 0, docStatus: 'sent', docType: '' }, base);
+  const pay = Object.assign({ id: id + '-pay', date: o.date, kind: 'income', amount: c(o.total) / 100, accountId: accId, categoryId: catId, partyId: custId, invoiceId: id, shop: qText(o.name, 80), note: qText('Queue #' + o.id + (o.note ? ' · ' + o.note : ''), 300) }, base);
+  return { inv: inv, lines: lines, pay: pay };
+}
+function importQueue(ss, cache, orders, accId, now) {
+  const I = readTable(ss, 'Invoices', cache), Ln = readTable(ss, 'InvoiceLines', cache), Tx = readTable(ss, 'Transactions', cache), Cu = readTable(ss, 'Customers', cache), shut = lockedMonths(ss, cache);
+  const cats = readTable(ss, 'Categories', cache).list.filter(x => !x.deletedAt && x.kind === 'income'), cat = (cats.find(x => /^sales$/i.test(x.name)) || cats[0] || {}).id || '';
+  let added = 0, locked = 0;
+  orders.filter(qOk).slice(0, 300).forEach(o => {
+    if (I.byId[qId(o.id)]) return;
+    if (shut[String(o.date).slice(0, 7)]) { locked++; return; }
+    const digits = String(o.phone || '').replace(/\D/g, '').slice(0, 15);
+    let cu = digits && Cu.list.find(x => !x.deletedAt && String(x.phone).replace(/\D/g, '') === digits);
+    if (!cu) {
+      let cid = 'queue-c' + (digits || Utilities.getUuid().slice(0, 8)); if (Cu.byId[cid]) cid += '-' + Date.now().toString(36);
+      cu = { id: cid, createdAt: now, createdBy: 'queue', updatedAt: now, updatedBy: 'queue', deletedAt: '', status: 'approved', syncedAt: now, name: qText(o.name, 80) || 'Walk-in', phone: digits };
+      writeRow(ss, 'Customers', Cu, cu);
+    }
+    const r = queueRows(o, accId, cu.id, cat, nextNumber('invoice'), now);
+    writeRow(ss, 'Invoices', I, r.inv); r.lines.forEach(l => writeRow(ss, 'InvoiceLines', Ln, l)); writeRow(ss, 'Transactions', Tx, r.pay);
+    refreshDoc(ss, cache, r.inv.id);   // totals and "paid" come from the lines and the payment, as for any invoice
+    log(ss, { email: 'queue' }, 'server', 'create', 'Invoices', r.inv.id, 'From Queue #' + o.id + ': ' + r.inv.number + ' · ' + cu.name + ' · RM ' + (Number(o.total) || 0).toFixed(2), null, r.inv);
+    added++;
+  });
+  return { added: added, locked: locked };
 }
 
 /* ---------------- customer statement of account (PDF) ---------------- */
@@ -807,7 +872,7 @@ function billInbox() {
   } finally { lock.releaseLock(); }
 }
 function installTriggers() {
-  const want = { postRecurring: 6, purgeDeleted: 3, dailyDigest: 8, ledgerDaily: 7 };
+  const want = { postRecurring: 6, purgeDeleted: 3, dailyDigest: 8, ledgerDaily: 7, queueDaily: 5 };
   ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() in want || t.getHandlerFunction() === 'pushLedger').forEach(t => ScriptApp.deleteTrigger(t));
   Object.keys(want).forEach(f => ScriptApp.newTrigger(f).timeBased().everyDays(1).atHour(want[f]).inTimezone(TZ).create());
 }
@@ -986,5 +1051,13 @@ function testCore() {
   a(S2.cash === 541 && S2.billsDueCount === 1 && S2.billsDueAmount === 100 && S2.month.costs === 260 && S2.month.sales === 300 && S2.month.net === 40, 'summary month ' + JSON.stringify(S2));
   a(S2.forecast.d30 === 541 + 300 - 100 - 50 && S2.forecast.d60 === S2.forecast.d30 - 50 && S2.tax.rate === 24 && S2.tax.reserve === 40, 'summary forecast ' + JSON.stringify(S2.forecast));
   a(S2.close.lastLocked === '2026-10' && S2.close.prevMonth === '2026-11' && S2.owner.drawingsMonth === 200 && S2.owner.myShare === 370.5 && S2.due.length === 2 && S2.due[0].text === 'Bill · TNB', 'summary owner ' + JSON.stringify(S2));
+  // Queue link: lines that add up are kept, otherwise one line; formulas from the public are defused; invoice ends up paid
+  const QO = { id: 'AB12CD', date: '2026-12-10', total: 20.5, name: '=HYPERLINK("x")', phone: '+60 12-345 6789', note: 'no ice', summary: '2× Nasi, 1× Teh', lines: [{ desc: 'Nasi', qty: 2, unitPrice: 9 }, { desc: '@Teh', qty: 1, unitPrice: 2.5 }] };
+  let QR = queueRows(QO, 'acc', 'cu', 'sales', 'INV-0007', 'now');
+  a(QR.inv.id === 'queue-AB12CD' && QR.pay.id === 'queue-AB12CD-pay' && QR.lines.length === 2 && QR.lines[1].description === 'Teh' && QR.pay.shop === 'HYPERLINK("x")', 'queue rows ' + JSON.stringify(QR.lines));
+  st = docState(QR.inv, QR.lines, [QR.pay], false); a(st.total === 20.5 && st.paid === 20.5 && st.docStatus === 'paid', 'queue invoice is paid ' + JSON.stringify(st));
+  QR = queueRows(Object.assign({}, QO, { total: 21 }), 'acc', 'cu', 'sales', 'INV-0008', 'now');
+  a(QR.lines.length === 1 && QR.lines[0].amount === 21 && QR.lines[0].description === '2× Nasi, 1× Teh' && docState(QR.inv, QR.lines, [QR.pay], false).docStatus === 'paid', 'lines that do not add up become one line');
+  a(qOk(QO) && !qOk(Object.assign({}, QO, { id: 'a/b' })) && !qOk(Object.assign({}, QO, { total: 0 })) && !qOk(Object.assign({}, QO, { date: '10/12/2026' })), 'queue order checks');
   return 'All core tests passed';
 }
