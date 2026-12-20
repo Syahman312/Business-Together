@@ -809,7 +809,9 @@ async function doSync() {
     for (const f of S.outbox.filter(o => o.type === 'file')) {
       const t = f.table || 'Transactions', row = S.rows[t].get(f.id), bill = t === 'Bills';
       if (row && !row.deletedAt) {
-        const r = await api({ action: 'upload', token, device: device(), mime: f.mime, data: f.data, kind: bill ? 'bill' : 'receipt', date: bill ? row.billDate : row.date, shop: bill ? supplier(row.supplierId).name : row.shop, amount: bill ? row.total : row.amount });
+        let r;
+        try { r = await api({ action: 'upload', token, device: device(), mime: f.mime, data: f.data, kind: bill ? 'bill' : 'receipt', date: bill ? row.billDate : row.date, shop: bill ? supplier(row.supplierId).name : row.shop, amount: bill ? row.total : row.amount }); }
+        catch (e) { if (e.code !== '') throw e; toast('File not uploaded: ' + e.message); await unqueue(f.n); continue; }   // the server refused this file: drop it, so it cannot block every later sync
         const cur = S.rows[t].get(f.id);
         await putRow(t, Object.assign({}, cur, { fileId: r.fileId, fileUrl: r.url, updatedAt: new Date().toISOString() }));
         await queue({ type: 'row', table: t, id: f.id });
@@ -817,11 +819,12 @@ async function doSync() {
       await unqueue(f.n);
     }
     // 2. rows up, changes down, in one request
-    const sent = S.outbox.filter(o => o.type === 'row');
+    const rowsWaiting = S.outbox.filter(o => o.type === 'row'), sent = rowsWaiting.slice(0, 400);   // the server takes at most 500 a request
     sent.forEach(o => o.sending = true);
     const changes = sent.map(o => ({ table: o.table, row: S.rows[o.table].get(o.id) })).filter(c => c.row);
     const res = await api({ action: 'sync', token, device: device(), since: S.sync.last, changes });
     for (const o of sent) await unqueue(o.n);
+    if (rowsWaiting.length > sent.length) again = true;   // the rest go up in the next run
     // a refused change is put back to the server's copy (or hidden if the server never had it), so the phone shows the truth
     for (const x of (res.results || []).filter(x => x.error)) {
       toast('Not saved: ' + x.error);
@@ -1096,6 +1099,7 @@ function expenseForm(id, snap, pre) {
 
 // shrink photos on the phone before upload: longest side 1600px, JPEG 0.8
 async function compress(file) {
+  if (file.type === 'application/pdf' && file.size > 10 * 1024 * 1024) throw new Error('PDF is too big (max 10 MB)');
   if (file.type === 'application/pdf') return { mime: file.type, data: await b64(file), url: '' };
   const img = await createImageBitmap(file).catch(() => null);
   if (!img) throw new Error('Could not read that photo');
@@ -2813,7 +2817,7 @@ const lockedMonth = m => alive('Closes').some(c => c.month === m && isLockedC(c)
 const closeOf = m => alive('Closes').find(c => c.month === m);
 // same months as monthsOf() in Code.gs
 const rowMonths = (table, r) => (table === 'Transactions' ? [r.date] : table === 'Bills' ? [r.billDate] : table === 'Invoices' ? [r.issueDate] : table === 'FixedAssets' ? [r.purchaseDate, r.disposalDate]
-  : table === 'InvoiceLines' ? [(S.rows.Invoices.get(r.invoiceId) || {}).issueDate] : []).filter(Boolean).map(monthOf);
+  : table === 'InvoiceLines' ? [(S.rows.Invoices.get(r.invoiceId) || {}).issueDate] : table === 'Payslips' ? [r.month && r.month + '-01', r.paidDate] : r.date ? [r.date] : []).filter(Boolean).map(monthOf);   // same rule as monthsOf() in Code.gs
 const onlyCleared = (old, r) => Object.keys(Object.assign({}, old, r)).every(k => ['clearedAt', 'updatedAt', 'updatedBy'].includes(k) || String(old[k] ?? '') === String(r[k] ?? ''));
 const onlyReminder = (old, r) => Object.keys(Object.assign({}, old, r)).every(k => ['lastReminderAt', 'reminderCount', 'updatedAt', 'updatedBy'].includes(k) || String(old[k] ?? '') === String(r[k] ?? ''));
 function lockCheck(table, r, old) {
