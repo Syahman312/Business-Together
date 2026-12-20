@@ -124,6 +124,13 @@ After updating Code.gs run **setup()** (adds the new columns), then Deploy → N
 - *Mark matched as cleared* stamps those entries with the statement date (new `clearedAt` column on Transactions; shown as ✓ Bank). Cleared entries are not matched again by a later statement, and marking cleared works in a locked month. A copy of the CSV goes to Drive › Statements › month.
 - After updating: paste the new Code.gs, run `setup()` once (adds the `clearedAt` column), then Deploy → New version.
 
+### Sync safety fixes (server `2026-12-20.1`)
+- A file the server refuses (e.g. a PDF over 10 MB) is dropped with a message instead of stopping every later sync; the app refuses PDFs over 10 MB up front.
+- A phone sends at most 400 changes per request and sends the rest straight after (the server takes 500), so nothing is skipped after a long offline spell.
+- Locked months: the app now stops payslips, staff claims, stock moves and work logs in a locked month, as the server does.
+- Invoice PDFs, receipt numbers and the daily Ledger retry take the server lock and change only their own cells, so they cannot write back an old copy of a row or hand out the same receipt number twice.
+- After updating: paste the new Code.gs, then Deploy → New version (no `setup()` needed).
+
 ### How the reports count
 
 - Only approved, not deleted entries count. Waiting or rejected ones are left out.

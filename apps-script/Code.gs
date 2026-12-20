@@ -8,7 +8,7 @@
 // Phase 8 adds the Ledger link, the Dashboard summary, customer statements (PDF).
 // Queue link: finished orders from the Queue booking app come in as paid invoices.
 // Setup steps are in README.md. Script Properties needed: SHEET_ID, ROOT_FOLDER_ID, OAUTH_CLIENT_ID (SUMMARY_KEY comes in phase 8).
-const VERSION = '2026-12-18.2';
+const VERSION = '2026-12-20.1';
 const TZ = 'Asia/Kuala_Lumpur';
 
 // Every data table gets these columns. syncedAt is set by the server on every write and is what
@@ -367,7 +367,7 @@ function ledgerTx(r, accId, catId, biz, u) {
   return { id: 'biz-' + r.id, u: u, date: r.date, desc: (draw ? 'Drawings from ' : 'Capital into ') + biz, amt: draw ? a : -a, cat: catId || '', acc: accId, shop: '', note: (r.note ? r.note + ' · ' : '') + 'From the Business app', att: [], tr: 0, to: '' };
 }
 // daily retry for anything that did not reach Ledger at sync time (a trigger passes an event, so it gets its own entry point)
-function ledgerDaily() { return pushLedger(book(), {}); }
+function ledgerDaily() { return underLock(() => pushLedger(book(), {})); }
 function pushLedger(ss, cache) {
   const P = PropertiesService.getScriptProperties(), url = P.getProperty('LEDGER_URL'), key = P.getProperty('LEDGER_KEY'), accName = P.getProperty('LEDGER_ACCOUNT');
   if (!url || !key || !accName) return 'off';
@@ -629,6 +629,16 @@ function writeRow(ss, table, T, r) {
   if (T.rowNo[r.id]) sh.getRange(T.rowNo[r.id], 1, 1, vals.length).setValues([vals]);
   else { sh.appendRow(vals); T.rowNo[r.id] = sh.getLastRow(); T.list.push(r); T.byId[r.id] = r; }
 }
+// Jobs outside sync() take the same lock, and change only their own cells, so they never write back an old copy of a row
+function underLock(fn) {
+  const lock = LockService.getScriptLock(); if (!lock.tryLock(25000)) throw fail('Busy, try again', 'busy');
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+function setCells(ss, table, id, o) {
+  const T = readTable(ss, table, {}), n = T.rowNo[id], C = cols(table), sh = ss.getSheetByName(table);
+  if (!n) throw new Error('Not synced yet: sync, then try again');
+  Object.keys(o).forEach(k => sh.getRange(n, C.indexOf(k) + 1).setValue(o[k]));
+}
 const NUMBERING = { invoice: ['nextInvoiceNo', 'invoicePrefix', 'INV-'], quote: ['nextQuoteNo', 'quotePrefix', 'QUO-'], credit: ['nextCreditNo', 'creditPrefix', 'CN-'], debit: ['nextDebitNo', 'debitPrefix', 'DN-'], receipt: ['nextReceiptNo', 'receiptPrefix', 'RCP-'], po: ['nextPoNo', 'poPrefix', 'PO-'] };
 function nextNumber(kind) {
   const k = NUMBERING[kind] || NUMBERING.invoice, s = settings(), n = +s[k[0]] || 1;
@@ -696,8 +706,7 @@ function invoicePdf(req, me) {
   // shortcut: link sharing is set when asked (WhatsApp send); a Workspace admin policy may refuse it
   if (req.share) { try { f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (x) {} }
   if (!isQ && !dOrder) {
-    d.pdfFileId = f.getId(); d.syncedAt = new Date().toISOString();
-    ss.getSheetByName(table).getRange(T.rowNo[d.id], 1, 1, cols(table).length).setValues([cols(table).map(k => d[k] === undefined || d[k] === null ? '' : d[k])]);
+    underLock(() => setCells(ss, table, req.id, { pdfFileId: f.getId(), syncedAt: new Date().toISOString() }));
   }
   log(ss, me, String(req.device || ''), 'pdf', table, d.id, 'Made PDF of ' + d.number, null, null);
   return { fileId: f.getId(), url: f.getUrl() };
@@ -744,7 +753,11 @@ function paymentReceipt(req, me) {
   if (t.kind !== 'income') throw new Error('Receipts are only for money received');
   if ((t.status || 'approved') !== 'approved') throw new Error('This payment is still waiting for OK');
   const inv = t.invoiceId ? readTable(ss, 'Invoices', cache).byId[t.invoiceId] : null, cu = readTable(ss, 'Customers', cache).byId[(inv || {}).customerId || t.partyId] || { name: t.shop || '' };
-  if (!t.receiptNo) { t.receiptNo = nextNumber('receipt'); t.syncedAt = new Date().toISOString(); writeRow(ss, 'Transactions', T, t); }
+  if (!t.receiptNo) t.receiptNo = underLock(() => {   // read again under the lock, so two taps never take two numbers or the same one
+    const no = readTable(ss, 'Transactions', {}).byId[t.id].receiptNo || nextNumber('receipt');
+    setCells(ss, 'Transactions', t.id, { receiptNo: no, syncedAt: new Date().toISOString() });
+    return no;
+  });
   const s = settings(), ac = readTable(ss, 'Accounts', cache).byId[t.accountId] || {};
   const e = v => String(v == null ? '' : v).replace(/[&<>"]/g, x => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[x]), m = v => 'RM ' + (Number(v) || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const left = inv ? Math.max(0, Math.round((Number(inv.total) || 0) * 100) - Math.round((Number(inv.paid) || 0) * 100)) / 100 : 0;
